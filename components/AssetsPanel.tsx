@@ -1,0 +1,205 @@
+'use client'
+
+import { useState } from 'react'
+import {
+  Building2,
+  Check,
+  Gem,
+  Laptop,
+  Monitor,
+  Pencil,
+  Plus,
+  Smartphone,
+  Trash2,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react'
+import { formatUsd } from '@/lib/rpgLogic'
+import type { AssetRow } from '@/types/database'
+
+function getAssetIcon(category: string, name: string) {
+  const lower = `${category} ${name}`.toLowerCase()
+  if (lower.includes('macbook') || lower.includes('laptop') || lower.includes('notebook')) return Laptop
+  if (lower.includes('pc') || lower.includes('windows') || lower.includes('monitor')) return Monitor
+  if (lower.includes('phone') || lower.includes('celular') || lower.includes('iphone')) return Smartphone
+  if (lower.includes('liquidez') || lower.includes('usd') || lower.includes('cash')) return Wallet
+  if (lower.includes('propiedad') || lower.includes('depto') || lower.includes('casa')) return Building2
+  if (lower.includes('invers') || lower.includes('etf') || lower.includes('cripto')) return TrendingUp
+  return Gem
+}
+
+interface AssetsPanelProps {
+  assets: AssetRow[]
+  totalAssets: number
+  onOpenAddAsset: () => void
+  onUpdateAssetValue: (assetId: string, newValue: number) => void
+  onDeleteAsset: (assetId: string) => void
+}
+
+export default function AssetsPanel({
+  assets,
+  totalAssets,
+  onOpenAddAsset,
+  onUpdateAssetValue,
+  onDeleteAsset,
+}: AssetsPanelProps) {
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editValue, setEditValue] = useState('')
+
+  const startEdit = (asset: AssetRow) => {
+    setEditingId(asset.id)
+    setEditValue(String(Math.round(Number(asset.value_amount))))
+  }
+
+  const commitEdit = (assetId: string) => {
+    const parsed = Number(String(editValue).replace(/[^\d]/g, '')) || 0
+    onUpdateAssetValue(assetId, parsed)
+    setEditingId(null)
+    setEditValue('')
+  }
+
+  return (
+    <section className="neu-panel flex h-full flex-col rounded-2xl p-5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#00ff9d]/35 bg-[#00ff9d]/10 text-[#00ff9d]">
+            <Gem className="h-4 w-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-lg font-bold tracking-tight text-white">
+                Mis Activos (Loot)
+              </h2>
+              <span className="font-mono-num rounded-md border border-[#00ff9d]/30 bg-[#00ff9d]/10 px-2 py-0.5 text-[10px] font-bold text-[#00ff9d]">
+                {assets.length} ÍTEMS
+              </span>
+            </div>
+            <p className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
+              BIENES Y LIQUIDEZ EN USD // SUMA AL NET WORTH
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenAddAsset}
+          className="btn-neon-attack inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Agregar Loot</span>
+        </button>
+      </div>
+
+      {/* Total Loot Banner */}
+      <div className="neu-inset mb-4 flex items-center justify-between rounded-xl px-4 py-3">
+        <span className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          TOTAL ACTIVOS (USD)
+        </span>
+        <span className="font-mono-num text-xl font-bold text-[#00ff9d]">
+          {formatUsd(totalAssets)}
+        </span>
+      </div>
+
+      {/* Loot List */}
+      <div className="flex-1 space-y-2.5">
+        {assets.length === 0 ? (
+          <div className="neu-inset rounded-xl px-4 py-8 text-center font-mono-num text-xs text-slate-500">
+            No tenés activos registrados. Tocá &quot;Agregar Loot&quot; para sumar bienes o ahorros en USD.
+          </div>
+        ) : (
+          assets.map((asset) => {
+            const Icon = getAssetIcon(asset.asset_category, asset.name)
+            const isEditing = editingId === asset.id
+            const valueNum = Number(asset.value_amount) || 0
+            const sharePct = totalAssets > 0 ? Math.round((valueNum / totalAssets) * 100) : 0
+
+            return (
+              <div
+                key={asset.id}
+                className="group rounded-xl border border-white/[0.05] bg-[#14171f] px-3.5 py-3 transition hover:border-[#00ff9d]/25 hover:bg-[#171b24]"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#00ff9d]/25 bg-[#00ff9d]/[0.08] text-[#00ff9d]">
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-white">{asset.name}</div>
+                      <div className="font-mono-num flex items-center gap-2 text-[10px] text-slate-400">
+                        <span className="uppercase">{asset.asset_category}</span>
+                        <span className="text-slate-600">·</span>
+                        <span className="text-[#00e5ff]">{sharePct}% del loot</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isEditing ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoFocus
+                        value={
+                          editValue
+                            ? Number(editValue.replace(/[^\d]/g, '') || 0).toLocaleString('es-AR')
+                            : ''
+                        }
+                        onChange={(e) => setEditValue(e.target.value.replace(/[^\d]/g, ''))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitEdit(asset.id)
+                          if (e.key === 'Escape') setEditingId(null)
+                        }}
+                        className="font-mono-num w-24 rounded-lg border border-[#00ff9d]/50 bg-[#0b0d12] px-2 py-1 text-right text-xs font-bold text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => commitEdit(asset.id)}
+                        className="cursor-pointer rounded-md bg-[#00ff9d]/20 p-1 text-[#00ff9d] hover:bg-[#00ff9d]/30"
+                        title="Guardar"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="cursor-pointer rounded-md bg-white/5 p-1 text-slate-400 hover:text-white"
+                        title="Cancelar"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono-num text-sm font-bold text-[#00ff9d]">
+                        {formatUsd(valueNum)}
+                      </span>
+                      <div className="flex items-center gap-1 opacity-70 transition group-hover:opacity-100">
+                        <button
+                          type="button"
+                          onClick={() => startEdit(asset)}
+                          title="Editar valor USD"
+                          className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-[#00e5ff]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteAsset(asset.id)}
+                          title="Eliminar activo"
+                          className="cursor-pointer rounded-md p-1 text-slate-500 transition hover:bg-[#ff2e55]/15 hover:text-[#ff4d6d]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </section>
+  )
+}
