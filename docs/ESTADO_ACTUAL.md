@@ -1,8 +1,8 @@
 # Estado Actual — Debt Slayer / Life RPG
 
-**Última actualización**: Publicación MVP (Modo Prueba Diferido) — Migración Compatible `002a`, RPCs Atómicas Idempotentes y Banner de Advertencia No Privada  
-**Rama de trabajo actual**: `antigravity/debt-slayer-prod-ready` (sobre `antigravity/debt-slayer-phase-1a` aprobada visualmente en `77a04e85b9152260e190602ff122c6a304a16309`)  
-**Base en `main`**: `bab9144` (*Remove auth UI & add interactive Framer Motion Chicha avatar*)
+**Última actualización**: Publicación MVP en Producción — Migración `002a` (`20261202231943_mvp_financial_engine_deferred_auth`) Aplicada y Validada en Supabase (`vgrlkblhxpzhsgscquuo`), Merge a `main` Autorizado  
+**Rama publicada**: `antigravity/debt-slayer-prod-ready` → merge a `main` (sobre `antigravity/debt-slayer-phase-1a` aprobada visualmente en `77a04e85b9152260e190602ff122c6a304a16309`)  
+**Migraciones aplicadas en producción**: `20261201234856_init_life_rpg_schema`, `20261202003125_allow_chicha_personal_dashboard`, `20261202231943_mvp_financial_engine_deferred_auth` (`002a`) — **`001` y `003` NO ejecutadas (diferidas)**
 
 ---
 
@@ -72,26 +72,29 @@
 
 ## 3. Decisiones técnicas clave
 
-- **SVG pixel-grid por capas (`crispEdges`) + Framer Motion** en lugar de imagen estática o sprite raster único: garantiza nitidez pixel art en cualquier resolución (320px–1440px+), permite animar cabeza, parpadeo, expresiones, torso, brazos y piernas por separado, y facilita agregar futuras vestimentas, accesorios y escenarios sin reconstruir el personaje.
-- **Fórmulas financieras sin alterar**: se conserva exactamente `(Activos + Ingresos) - (Deudas + Gastos)` y los nombres internos de columnas/tablas de Supabase.
-- **Node 24 native test runner (`node --test`)**: cero dependencias pesadas adicionales para pruebas unitarias rápidas.
+- **Sprites pixel art alineados por capas + escenario independiente (`components/chicha/` + `public/sprites/chicha/`)**: 7 sprites WebP lossless precargados (`idle`, `blink`, `happy`, `focused`, `worried`, `celebrating`, `levelUp`) sobre escenario porteño desacoplado (`bg-buenos-aires.webp`), con respeto estricto de `prefers-reduced-motion`.
+- **Motor financiero MVP de partida doble atómica (`002a`)**: `Patrimonio neto = Liquidez (Banco + Efectivo) + Activos − Deudas pendientes`, ejecutado mediante 6 funciones RPC `SECURITY INVOKER` (`mvp_set_initial_balances`, `mvp_record_income`, `mvp_record_expense`, `mvp_record_debt_payment`, `mvp_record_asset_addition`, `mvp_record_debt_creation`) con clave de idempotencia única `client_tx_id` y tabla `public.financial_snapshots`.
+- **Node 24 native test runner (`node --test`)**: cero dependencias pesadas adicionales para pruebas unitarias rápidas (`17/17` en verde).
 
 ---
 
-## 4. Problemas conocidos y pendientes
+## 4. Publicación MVP en producción y estado pendiente
 
-1. **Seguridad RLS en Supabase (validada en PostgreSQL aislado, lista para autorización de ejecución en producción)**:
-   - Probada end-to-end en una instancia PostgreSQL aislada (`PGlite`): migración de registros intacta, `ON DELETE RESTRICT`, rechazo `20/20` a `anon`, rechazo a otra cuenta autenticada (incluso intentando spoofing de `user_metadata`), y CRUD exclusivo del propietario + `WITH CHECK`.
-   - Contención de emergencia lista en [supabase/proposals/000_emergency_containment.sql](../supabase/proposals/000_emergency_containment.sql) y procedimiento exacto de publicación coordinada (Vercel + Supabase) en [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md).
-2. **Motor financiero (especificación de Fase 2 documentada, fórmulas actuales intactas)**:
-   - Ver [docs/AUDITORIA_MOTOR_FINANCIERO.md](./AUDITORIA_MOTOR_FINANCIERO.md) para la corrección planificada de doble contabilización, caja/liquidez, corte en 80 filas y snapshots históricos reales.
-3. **Limpieza opcional de movimientos de seed en `transactions`**: Hay 4 filas seed mezcladas con 5 `asset_removed` en producción; requiere decisión explícita del propietario.
+1. **Migración `002a` aplicada y verificada en producción (`vgrlkblhxpzhsgscquuo`)**:
+   - Respaldo previo verificado de las 5 tablas y políticas RLS guardado fuera del repositorio.
+   - Aplicada exclusivamente `20261202231943_mvp_financial_engine_deferred_auth` (columnas aditivas en `profiles`, `assets`, `debts`, `transactions`, tabla `public.financial_snapshots` con RLS espejo temporal sin ampliación de permisos, índice único `idx_transactions_client_tx_id_unique`, índice `idx_financial_snapshots_user_date` y 6 RPCs `SECURITY INVOKER`).
+   - Conservación 100% intacta de todos los registros existentes (`profiles: 1`, `assets: 0`, `debts: 0`, `physical_stats: 1`, `transactions: 9`, `financial_snapshots: 0`).
+   - Prueba controlada en Postgres productivo bajo `BEGIN; SET LOCAL ROLE anon; ... ROLLBACK;`: confirmadas persistencia, partida doble (`Δ Net Worth = 0` en pagos de deuda y compra de activos desde liquidez), idempotencia (`duplicate: true` en reintento de `client_tx_id`), rollback atómico ante error y bloqueo RLS ante otro UUID, dejando **0 registros ficticios**.
+   - Verificado PostgREST HTTP `200` en `profiles` (nuevas columnas) y `financial_snapshots`.
+2. **Cierre de seguridad RLS + Supabase Auth (DIFERIDO — obligatorio antes de cargar datos financieros reales sensibles)**:
+   - `001_harden_rls_and_migrate_owner.sql` NO fue ejecutada por decisión explícita del propietario para habilitar el uso inmediato del MVP con datos de prueba.
+   - Se mantiene visible el banner permanente `Acceso temporal sin autenticación privada` en producción hasta activar Supabase Auth + RLS (`NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true` + `001`). Ver [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md).
+3. **Limpieza opcional de movimientos de seed en `transactions` (`003`)**: NO ejecutada; los 9 registros previos siguen intactos hasta decisión explícita del propietario.
 
 ---
 
-## 5. Próximos pasos sugeridos (Fase 1B / Fase 2)
+## 5. Próximos pasos sugeridos (Fase 2 — Privacidad y Datos Reales)
 
-1. Con aprobación explícita del propietario, ejecutar el procedimiento de cierre de seguridad en producción (`Supabase Auth` + `001_harden_rls_and_migrate_owner.sql` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`).
-2. Implementar el nuevo motor financiero de partida doble limpia (Patrimonio neto vs. Dinero disponible vs. Flujo mensual + tabla `financial_snapshots`).
-3. Agregar evoluciones visuales desbloqueables para CHICHA y nuevos escenarios porteños vinculados a hitos financieros reales.
-4. Agregar workflow de CI en GitHub Actions (`npm run lint`, `npx tsc --noEmit`, `npm test`, `npm run build`).
+1. Cuando el propietario decida pasar de datos de prueba a datos financieros reales, ejecutar el cierre de seguridad (`Supabase Auth` + `001_harden_rls_and_migrate_owner.sql` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`) y, opcionalmente, `003_optional_clean_demo_transactions.sql`.
+2. Agregar evoluciones visuales desbloqueables para CHICHA y nuevos escenarios porteños vinculados a hitos financieros reales.
+3. Agregar workflow de CI en GitHub Actions (`npm run lint`, `npx tsc --noEmit`, `npm test`, `npm run build`).

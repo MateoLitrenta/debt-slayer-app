@@ -29,8 +29,6 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 │   ├── AuthGatePanel.tsx              # Acceso privado con sesión persistente, logout y recuperación (detrás de NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH)
 │   ├── InitialSetupModal.tsx          # Carga/ajuste de saldos iniciales (Banco, Efectivo en USD/ARS y cotización) sin contar como ingreso
 │   ├── LifeRpgDashboard.tsx           # Contenedor principal del dashboard y sincronización con Supabase
-├── public/
-│   └── sprites/chicha/                # Recursos originales pixel art independientes (bg-buenos-aires.webp + 7 sprites chicha-*.webp)
 │   ├── TopBar.tsx                     # Barra superior con indicadores financieros y accesos rápidos
 │   ├── HeroSection.tsx                # Sección principal: CHICHA, progresión (Nivel/Experiencia/Salud financiera) y Patrimonio neto
 │   ├── CashFlowDeck.tsx               # Flujo de dinero: Ingresos mensuales (fijos y emprendimientos) + Gastos cotidianos
@@ -41,15 +39,17 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 │   ├── PhysicalStatusPanel.tsx        # Estado físico y hábitos (ubicado al final del dashboard)
 │   ├── PayDebtModal.tsx               # Modal de pago de deuda con proyección en vivo
 │   └── QuickEventModal.tsx            # Modal multipropósito para ingresos, gastos, nuevas deudas y nuevos activos
+├── public/
+│   └── sprites/chicha/                # Recursos originales pixel art independientes (bg-buenos-aires.webp + 7 sprites chicha-*.webp)
 ├── lib/
 │   ├── rpgLogic.ts                    # Fórmulas financieras, lógica de XP/Nivel, estados de CHICHA y datos sintéticos
-│   ├── lifeRpgService.ts              # Operaciones Supabase con bloqueo estricto en modo Preview/Sandbox
+│   ├── lifeRpgService.ts              # Operaciones Supabase atómicas (RPCs mvp_*) con bloqueo estricto en modo Preview/Sandbox
 │   └── authGuard.ts                   # Validación de sesión propietaria (Supabase Auth + app_metadata) y guardias de escritura
 ├── types/database.ts                  # Contratos TypeScript de las tablas de Supabase (NO renombrar columnas)
 ├── utils/supabase/client.ts           # Cliente Supabase y detección de modo Preview/Sandbox seguro
 ├── supabase/
 │   ├── schema.sql                     # Referencia SQL del esquema
-│   └── proposals/                     # Migraciones propuestas y plan de rollback (NO ejecutar sin aprobación)
+│   └── proposals/                     # Propuestas SQL (`002a` aplicada en MVP; `000`/`001`/`003` NO ejecutar sin aprobación)
 ├── tests/                             # Pruebas automatizadas focalizadas (Node test runner, tests/*.test.ts)
 ├── eslint.config.mjs                  # Configuración ESLint flat config (next/core-web-vitals + next/typescript)
 └── docs/
@@ -63,7 +63,8 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 
 - **Idioma de UI**: Español natural de Argentina.
 - **Terminología financiera real**: Usar *Deuda / Deudas*, *Nueva deuda*, *Pagar deuda*, *Importe pagado*, *Activos*, *Historial de movimientos*, *Flujo de dinero*, *Patrimonio neto*, *Salud financiera*, *Experiencia*, *Nivel*. Conservar la estética gamer sin usar jerga de combate (*Jefe*, *Atacar*, *Loot*, *Daño* en pagos, *Battle Log*).
-- **Contratos de datos estables**: No renombrar tablas, columnas (`profiles`, `debts`, `assets`, `physical_stats`, `transactions`) ni tipos persistidos en `transactions.type` únicamente por cambios visuales.
+- **Contratos de datos estables**: No renombrar tablas, columnas (`profiles`, `debts`, `assets`, `physical_stats`, `transactions`, `financial_snapshots`) ni tipos persistidos en `transactions.type` únicamente por cambios visuales.
+- **Estado de migraciones y seguridad (MVP en producción)**: La migración `20261202231943_mvp_financial_engine_deferred_auth` (`002a`) está aplicada en Supabase (`vgrlkblhxpzhsgscquuo`) exclusivamente para el MVP con datos de prueba no sensibles, conservando el banner visible de acceso temporal no privado. Las migraciones `001_harden_rls_and_migrate_owner.sql` y `003_optional_clean_demo_transactions.sql` siguen diferidas y NO deben ejecutarse sin autorización explícita.
 - **Accesibilidad y movimiento**: Respetar siempre `prefers-reduced-motion` (tanto en CSS como con `useReducedMotion()` de Framer Motion).
 - **Responsive**: Validar siempre en `320px`, `390px`, `768px`, `1280px` y `1440px`, sin desbordamientos horizontales.
 - **Separación de capas del avatar**: Mantener el escenario desacoplado del personaje y no incrustar textos, niveles, barras o importes fijos dentro de los gráficos SVG/Canvas.
