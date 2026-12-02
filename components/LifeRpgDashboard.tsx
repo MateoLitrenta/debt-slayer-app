@@ -52,7 +52,6 @@ import {
   upsertDailyFinancialSnapshot,
 } from '@/lib/lifeRpgService'
 import {
-  DEFAULT_USD_ARS_RATE,
   DEMO_USER_ID,
   WEEKLY_WORKOUT_GOAL,
   applyAssetAdditionAccounting,
@@ -62,13 +61,15 @@ import {
   applyXpProgression,
   buildRealProgression,
   calculatePaymentXp,
+  computeFinancialHealthScore,
   computeLifeMetrics,
+  createEmptyDashboardSnapshot,
   createSyntheticSandboxSnapshot,
   deriveChichaState,
   formatCurrencyAmount,
   formatUsd,
   getDebtRemaining,
-  getEffectiveUsdArsRate,
+  isRegisteredNumber,
   type ExpensePreset,
   type HabitPreset,
   type IncomePreset,
@@ -97,9 +98,9 @@ interface ToastState {
 }
 
 export default function LifeRpgDashboard() {
-  const [data, setData] = useState<DashboardSnapshot>(() => createSyntheticSandboxSnapshot())
-  const [financialHealth, setFinancialHealth] = useState(84)
-  const [energyPct, setEnergyPct] = useState(74)
+  const [data, setData] = useState<DashboardSnapshot>(() => createEmptyDashboardSnapshot())
+  const [healthSessionDelta, setHealthSessionDelta] = useState(0)
+  const [energyPct, setEnergyPct] = useState<number | null>(null)
   const [isSandbox, setIsSandbox] = useState(false)
   const [dbConnected, setDbConnected] = useState(false)
   const [authenticatedOwnerId, setAuthenticatedOwnerId] = useState<string | null>(null)
@@ -159,13 +160,40 @@ export default function LifeRpgDashboard() {
     ? (authenticatedOwnerId ?? '')
     : LEGACY_FALLBACK_USER_ID
 
-  // Hidratación segura: en Preview / Sandbox usa datos sintéticos aislados sin tocar producción.
-  // Si NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true, exige sesión persistente válida del propietario (auth.uid()).
+  // Hidratación segura:
+  // - En Preview / Sandbox inicia una partida vacía aislada sin tocar producción (o ?demo=1 para muestra).
+  // - En Producción carga exclusivamente los datos persistidos en Supabase, sin recurrir a datos sintéticos.
+  // - Si NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true, exige sesión persistente válida del propietario (auth.uid()).
   useEffect(() => {
     const isolated = isIsolatedPreviewMode()
     setIsSandbox(isolated)
 
-    if (isolated || !isSupabaseConfigured()) {
+    if (isolated) {
+      const wantsDemo =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('demo') === '1'
+      if (wantsDemo) {
+        const demoSnap = createSyntheticSandboxSnapshot()
+        setData(demoSnap)
+        setEnergyPct(
+          demoSnap.physical.sportclub_sessions_week !== null
+            ? Math.min(100, 50 + demoSnap.physical.sportclub_sessions_week * 10)
+            : null,
+        )
+      } else {
+        setData(createEmptyDashboardSnapshot())
+        setEnergyPct(null)
+      }
+      setHealthSessionDelta(0)
+      setDbConnected(false)
+      setAuthBlockReason(null)
+      setInitialLoading(false)
+      return
+    }
+
+    if (!isSupabaseConfigured()) {
+      setData(createEmptyDashboardSnapshot())
+      setEnergyPct(null)
       setDbConnected(false)
       setAuthBlockReason(null)
       setInitialLoading(false)
@@ -210,14 +238,23 @@ export default function LifeRpgDashboard() {
         const snapshot = await fetchSupabaseDashboard(targetUserId)
         if (!active) return
         setData(snapshot)
-        setEnergyPct(Math.min(100, 50 + snapshot.physical.sportclub_sessions_week * 10))
+        const hasPhysicalActivity =
+          snapshot.physical.sportclub_sessions_week !== null ||
+          snapshot.transactions.some(
+            (tx) => tx.type === 'workout_checkin' || tx.type === 'habit_xp',
+          )
+        setEnergyPct(
+          hasPhysicalActivity
+            ? Math.min(100, 35 + (snapshot.physical.sportclub_sessions_week ?? 0) * 15)
+            : null,
+        )
         setDbConnected(true)
       } catch (err) {
         console.error('Error al cargar datos de Supabase:', err)
         if (active) {
           setDbConnected(false)
           setSyncError(
-            'No se pudo sincronizar con Supabase en este momento. Mostrando vista local de respaldo sin modificar tus datos.',
+            'No se pudo sincronizar con Supabase en este momento. Verificá tu conexión para cargar tus datos persistidos.',
           )
         }
       } finally {
@@ -252,16 +289,21 @@ export default function LifeRpgDashboard() {
   const showStatePreviewControls =
     isSandbox || process.env.NODE_ENV === 'development'
 
-  const bankBalanceUsd = Number(data.profile.bank_balance_usd ?? 0)
-  const cashBalanceUsd = Number(data.profile.cash_balance_usd ?? 0)
-  const usdArsRate = getEffectiveUsdArsRate(data.profile.usd_ars_rate ?? DEFAULT_USD_ARS_RATE)
+  const rawBankUsd = isRegisteredNumber(data.profile.bank_balance_usd)
+    ? Number(data.profile.bank_balance_usd)
+    : null
+  const rawCashUsd = isRegisteredNumber(data.profile.cash_balance_usd)
+    ? Number(data.profile.cash_balance_usd)
+    : null
+  const rawUsdArsRate = isRegisteredNumber(data.profile.usd_ars_rate)
+    ? Number(data.profile.usd_ars_rate)
+    : null
 
-  const metrics = computeLifeMetrics(
-    data.assets,
-    data.debts,
-    data.monthlyTransactions,
-    { bankBalanceUsd, cashBalanceUsd },
-  )
+  const metrics = computeLifeMetrics(data.assets, data.debts, data.monthlyTransactions, {
+    bankBalanceUsd: rawBankUsd,
+    cashBalanceUsd: rawCashUsd,
+  })
+  const financialHealth = computeFinancialHealthScore(metrics, healthSessionDelta)
   const activeDebts = data.debts.filter((d) => getDebtRemaining(d) > 0 && d.is_active)
   const paidDebts = data.debts.filter((d) => getDebtRemaining(d) <= 0 || !d.is_active)
   const orderedDebts = [...activeDebts, ...paidDebts]
@@ -269,6 +311,7 @@ export default function LifeRpgDashboard() {
   const derivedChichaState = deriveChichaState({
     netWorth: metrics.netWorth,
     financialHealth,
+    hasFinancialData: metrics.hasFinancialData,
     recentEvent: eventFeedback?.kind ?? null,
   })
 
@@ -313,9 +356,9 @@ export default function LifeRpgDashboard() {
 
   // 0. SALDOS INICIALES (Banco, Efectivo y Cotización — sin contar como ingresos del mes)
   const handleSaveInitialBalances = async (payload: {
-    bankBalanceUsd: number
-    cashBalanceUsd: number
-    usdArsRate: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
+    usdArsRate: number | null
     note: string
   }) => {
     if (opInFlightRef.current) return
@@ -327,11 +370,9 @@ export default function LifeRpgDashboard() {
       cash_balance_usd: payload.cashBalanceUsd,
       usd_ars_rate: payload.usdArsRate,
     }
-    const newTx = appendLocalTx(
-      'initial_balance',
-      Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
-      payload.note,
-    )
+    const liquidityAmount =
+      Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+    const newTx = appendLocalTx('initial_balance', liquidityAmount, payload.note)
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
@@ -341,20 +382,29 @@ export default function LifeRpgDashboard() {
 
     setData((prev) => ({
       ...prev,
-      profile: { ...nextProfile, net_worth: nextMetrics.netWorth },
+      profile: {
+        ...nextProfile,
+        net_worth: nextMetrics.hasFinancialData ? nextMetrics.netWorth : null,
+      },
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     showToast({
       tone: 'income',
-      title: `Liquidez actualizada: ${formatUsd(nextMetrics.totalLiquidity)}`,
+      title: nextMetrics.hasLiquidityRegistered
+        ? `Liquidez actualizada: ${formatUsd(nextMetrics.totalLiquidity)}`
+        : 'Cotización USD/ARS guardada',
       subtitle: 'Saldos iniciales registrados sin sumarse como ingresos del mes',
     })
 
@@ -410,7 +460,7 @@ export default function LifeRpgDashboard() {
       cashBalanceUsd: updatedProfile.cash_balance_usd,
     })
 
-    setFinancialHealth((h) => Math.min(100, h + 4))
+    setHealthSessionDelta((d) => Math.min(25, d + 4))
     setData((prev) => ({
       ...prev,
       profile: {
@@ -421,12 +471,16 @@ export default function LifeRpgDashboard() {
       },
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     triggerEventFeedback(
@@ -454,8 +508,8 @@ export default function LifeRpgDashboard() {
           txType,
           nextLevel,
           nextXp,
-          bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
-          cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
+          bankBalanceUsd: updatedProfile.bank_balance_usd ?? null,
+          cashBalanceUsd: updatedProfile.cash_balance_usd ?? null,
           totalAssets: nextMetrics.totalAssets,
           totalDebt: nextMetrics.totalDebt,
           netWorth: nextMetrics.netWorth,
@@ -496,7 +550,7 @@ export default function LifeRpgDashboard() {
       cashBalanceUsd: acc.profile.cash_balance_usd,
     })
 
-    setFinancialHealth((h) => Math.max(5, h - preset.healthImpact))
+    setHealthSessionDelta((d) => Math.max(-40, d - preset.healthImpact))
     setData((prev) => ({
       ...prev,
       profile: {
@@ -505,12 +559,16 @@ export default function LifeRpgDashboard() {
       },
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     triggerEventFeedback(
@@ -532,8 +590,8 @@ export default function LifeRpgDashboard() {
           source: 'bank',
           amountUsd: preset.amountUsd,
           txType: 'ant_expense',
-          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+          bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
+          cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
           totalAssets: nextMetrics.totalAssets,
           totalDebt: nextMetrics.totalDebt,
           netWorth: nextMetrics.netWorth,
@@ -599,7 +657,7 @@ export default function LifeRpgDashboard() {
 
     const updatedDebt = acc.debts.find((d) => d.id === debtId)
 
-    setFinancialHealth((h) => Math.min(100, h + 5))
+    setHealthSessionDelta((d) => Math.min(25, d + 5))
     setData((prev) => ({
       ...prev,
       profile: {
@@ -611,12 +669,16 @@ export default function LifeRpgDashboard() {
       debts: acc.debts,
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     setSelectedDebt(null)
@@ -652,8 +714,8 @@ export default function LifeRpgDashboard() {
           debtIsActive: updatedDebt.is_active,
           nextLevel,
           nextXp,
-          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+          bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
+          cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
           totalAssets: nextMetrics.totalAssets,
           totalDebt: nextMetrics.totalDebt,
           netWorth: nextMetrics.netWorth,
@@ -671,10 +733,12 @@ export default function LifeRpgDashboard() {
 
   // 4. HÁBITOS POSITIVOS (ESTADO FÍSICO)
   const handleTriggerHabit = async (habit: HabitPreset) => {
+    const currentSessions = data.physical.sportclub_sessions_week ?? 0
     const nextSessions = habit.countsAsSportClub
-      ? data.physical.sportclub_sessions_week + 1
+      ? currentSessions + 1
       : data.physical.sportclub_sessions_week
-    const hitWeeklyGoal = habit.countsAsSportClub && nextSessions === WEEKLY_WORKOUT_GOAL
+    const hitWeeklyGoal =
+      habit.countsAsSportClub && nextSessions !== null && nextSessions === WEEKLY_WORKOUT_GOAL
     const totalXp = habit.xpReward + (hitWeeklyGoal ? 150 : 0)
 
     const { level: nextLevel, xp: nextXp, leveledUp } = applyXpProgression(
@@ -682,7 +746,7 @@ export default function LifeRpgDashboard() {
       data.profile.current_xp,
       totalXp,
     )
-    const nextEnergy = Math.min(100, energyPct + habit.energyBoost)
+    const nextEnergy = Math.min(100, (energyPct ?? 30) + habit.energyBoost)
     const txType: TransactionType = habit.countsAsSportClub ? 'workout_checkin' : 'habit_xp'
     const txDesc = hitWeeklyGoal
       ? `+${totalXp} experiencia · ${habit.label} (${nextSessions}/${WEEKLY_WORKOUT_GOAL} meta semanal cumplida)`
@@ -691,7 +755,9 @@ export default function LifeRpgDashboard() {
     const newTx = appendLocalTx(txType, totalXp, txDesc)
 
     setEnergyPct(nextEnergy)
-    setFinancialHealth((h) => Math.min(100, h + habit.healthBoost))
+    if (metrics.hasFinancialData) {
+      setHealthSessionDelta((d) => Math.min(25, d + habit.healthBoost))
+    }
     setData((prev) => ({
       ...prev,
       profile: {
@@ -714,7 +780,9 @@ export default function LifeRpgDashboard() {
     showToast({
       tone: leveledUp ? 'levelUp' : 'habit',
       title: leveledUp ? `¡Subiste a Nivel ${nextLevel}!` : `${habit.shortLabel} (+${totalXp} exp.)`,
-      subtitle: `Energía al ${nextEnergy}% · Salud financiera +${habit.healthBoost}`,
+      subtitle: metrics.hasFinancialData
+        ? `Energía al ${nextEnergy}% · Salud financiera +${habit.healthBoost}`
+        : `Energía al ${nextEnergy}% · +${totalXp} experiencia`,
     })
 
     if (canPersistToDb) {
@@ -729,11 +797,21 @@ export default function LifeRpgDashboard() {
           syncProfileProgress(activeUserId, {
             current_level: nextLevel,
             current_xp: nextXp,
-            net_worth: metrics.netWorth,
+            net_worth: metrics.hasFinancialData ? metrics.netWorth : null,
           }),
         ]
-        if (habit.countsAsSportClub) {
-          ops.push(updatePhysicalStatsRow(data.physical.id, { sportclub_sessions_week: nextSessions }))
+        if (habit.countsAsSportClub && nextSessions !== null) {
+          ops.push(
+            updatePhysicalStatsRow(
+              data.physical.id,
+              { sportclub_sessions_week: nextSessions },
+              activeUserId,
+            ).then((savedId) => {
+              if (savedId && !data.physical.id) {
+                setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
+              }
+            }),
+          )
         }
         await Promise.all(ops)
       } catch (err) {
@@ -810,12 +888,16 @@ export default function LifeRpgDashboard() {
         assets: acc.assets,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback(
@@ -842,8 +924,8 @@ export default function LifeRpgDashboard() {
             funding,
             nextLevel,
             nextXp,
-            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
+            cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
@@ -893,12 +975,12 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
-        bankBalanceUsd,
-        cashBalanceUsd,
+        bankBalanceUsd: rawBankUsd,
+        cashBalanceUsd: rawCashUsd,
       })
 
       if (!payload.isInitialDebt) {
-        setFinancialHealth((h) => Math.max(5, h - 10))
+        setHealthSessionDelta((d) => Math.max(-40, d - 10))
       }
       setData((prev) => ({
         ...prev,
@@ -906,12 +988,16 @@ export default function LifeRpgDashboard() {
         debts: updatedDebts,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback('warning', `Deuda: ${formatUsd(payload.amountUsd)}`)
@@ -933,8 +1019,8 @@ export default function LifeRpgDashboard() {
             currency: payload.currency,
             originalAmount: payload.originalAmount,
             txType,
-            bankBalanceUsd,
-            cashBalanceUsd,
+            bankBalanceUsd: rawBankUsd,
+            cashBalanceUsd: rawCashUsd,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
@@ -976,23 +1062,27 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
-        bankBalanceUsd,
-        cashBalanceUsd,
+        bankBalanceUsd: rawBankUsd,
+        cashBalanceUsd: rawCashUsd,
       })
 
-      setFinancialHealth((h) => Math.max(5, h - 10))
+      setHealthSessionDelta((d) => Math.max(-40, d - 10))
       setData((prev) => ({
         ...prev,
         profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
         debts: updatedDebts,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       setPaymentEffect({
@@ -1073,12 +1163,16 @@ export default function LifeRpgDashboard() {
         },
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback(
@@ -1102,8 +1196,8 @@ export default function LifeRpgDashboard() {
             txType: 'extra_income',
             nextLevel,
             nextXp,
-            bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
-            cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
+            bankBalanceUsd: updatedProfile.bank_balance_usd ?? null,
+            cashBalanceUsd: updatedProfile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
@@ -1155,19 +1249,23 @@ export default function LifeRpgDashboard() {
         cashBalanceUsd: acc.profile.cash_balance_usd,
       })
 
-      setFinancialHealth((h) => Math.max(5, h - impact))
+      setHealthSessionDelta((d) => Math.max(-40, d - impact))
       setData((prev) => ({
         ...prev,
         profile: { ...acc.profile, net_worth: nextMetrics.netWorth },
         debts: acc.debts,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback('warning', `-${formatUsd(payload.amountUsd)} · -${impact} salud`)
@@ -1188,8 +1286,8 @@ export default function LifeRpgDashboard() {
             cardNextTotal: acc.usedCard ? targetCard?.total_amount : undefined,
             amountUsd: payload.amountUsd,
             txType,
-            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
+            cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
@@ -1220,8 +1318,8 @@ export default function LifeRpgDashboard() {
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
-      bankBalanceUsd,
-      cashBalanceUsd,
+      bankBalanceUsd: rawBankUsd,
+      cashBalanceUsd: rawCashUsd,
     })
 
     setData((prev) => ({
@@ -1230,12 +1328,16 @@ export default function LifeRpgDashboard() {
       assets: updatedAssets,
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     if (canPersistToDb) {
@@ -1273,22 +1375,29 @@ export default function LifeRpgDashboard() {
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
-      bankBalanceUsd,
-      cashBalanceUsd,
+      bankBalanceUsd: rawBankUsd,
+      cashBalanceUsd: rawCashUsd,
     })
 
     setData((prev) => ({
       ...prev,
-      profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
+      profile: {
+        ...prev.profile,
+        net_worth: nextMetrics.hasFinancialData ? nextMetrics.netWorth : null,
+      },
       assets: updatedAssets,
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     if (canPersistToDb) {
@@ -1296,7 +1405,9 @@ export default function LifeRpgDashboard() {
       try {
         await Promise.all([
           deleteAssetRow(assetId),
-          syncProfileProgress(activeUserId, { net_worth: nextMetrics.netWorth }),
+          syncProfileProgress(activeUserId, {
+            net_worth: nextMetrics.hasFinancialData ? nextMetrics.netWorth : null,
+          }),
           insertTransactionRow(activeUserId, {
             type: 'asset_removed',
             amount: target.value_amount,
@@ -1318,7 +1429,7 @@ export default function LifeRpgDashboard() {
   }
 
   const handleResetWeek = async () => {
-    setEnergyPct((prev) => Math.max(50, prev - 15))
+    setEnergyPct((prev) => (prev === null ? 0 : Math.max(20, prev - 15)))
     const txDesc = `Nueva semana SportClub iniciada (0/${WEEKLY_WORKOUT_GOAL} sesiones)`
     const newTx = appendLocalTx('workout_checkin', 0, txDesc)
     setData((prev) => ({
@@ -1330,7 +1441,14 @@ export default function LifeRpgDashboard() {
 
     if (canPersistToDb) {
       try {
-        await updatePhysicalStatsRow(data.physical.id, { sportclub_sessions_week: 0 })
+        const savedId = await updatePhysicalStatsRow(
+          data.physical.id,
+          { sportclub_sessions_week: 0 },
+          activeUserId,
+        )
+        if (savedId && !data.physical.id) {
+          setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
+        }
       } catch (err) {
         console.error('Error reiniciando semana física:', err)
       }
@@ -1355,17 +1473,24 @@ export default function LifeRpgDashboard() {
     if (canPersistToDb) {
       setSyncing(true)
       try {
-        await Promise.all([
-          updatePhysicalStatsRow(data.physical.id, {
-            weight_kg: currentKg,
-            target_weight_kg: targetKg,
-          }),
+        const [savedId] = await Promise.all([
+          updatePhysicalStatsRow(
+            data.physical.id,
+            {
+              weight_kg: currentKg,
+              target_weight_kg: targetKg,
+            },
+            activeUserId,
+          ),
           insertTransactionRow(activeUserId, {
             type: 'weight_update',
             amount: currentKg,
             description: txDesc,
           }),
         ])
+        if (savedId && !data.physical.id) {
+          setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
+        }
       } catch (err) {
         console.error('Error actualizando peso:', err)
       } finally {
@@ -1389,6 +1514,9 @@ export default function LifeRpgDashboard() {
         availableMoney={metrics.availableMoney}
         totalDebt={metrics.totalDebt}
         netWorth={metrics.netWorth}
+        hasAvailableMoney={metrics.hasLiquidityRegistered}
+        hasDebts={metrics.hasDebtsRegistered}
+        hasNetWorth={metrics.hasFinancialData}
         syncing={syncing}
         dbConnected={dbConnected}
         isSandbox={isSandbox}
@@ -1400,14 +1528,27 @@ export default function LifeRpgDashboard() {
         onOpenAddDebt={() => setQuickModal({ mode: 'debt', targetDebt: null })}
       />
 
-      {/* Aviso de Preview aislada (cero escrituras en producción) */}
+      {/* Aviso de Preview aislada (partida vacía de prueba, cero escrituras en producción) */}
       {isSandbox && (
         <div className="border-b border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-center font-mono-num text-[11px] leading-snug text-amber-200 sm:px-4">
-          <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
+          <span className="inline-flex flex-wrap items-center justify-center gap-2">
             <FlaskConical className="h-3.5 w-3.5 shrink-0 text-amber-300" />
             <span>
-              Entorno de Preview aislado con datos sintéticos · Ninguna acción modifica tu base de producción.
+              Entorno de Preview aislado · Partida vacía de prueba · Ninguna acción modifica tu base
+              de producción.
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                setData(createEmptyDashboardSnapshot())
+                setHealthSessionDelta(0)
+                setEnergyPct(null)
+                setPreviewStateOverride(null)
+              }}
+              className="cursor-pointer rounded border border-amber-300/35 bg-amber-300/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200 transition hover:border-amber-300/70 hover:bg-amber-300/20"
+            >
+              Reiniciar vacía
+            </button>
           </span>
         </div>
       )}
@@ -1507,6 +1648,8 @@ export default function LifeRpgDashboard() {
         <CashFlowDeck
           totalIncome={metrics.monthlyIncome}
           totalExpenses={metrics.monthlyExpenses}
+          hasIncomeRegistered={metrics.hasIncomeRegistered}
+          hasExpenseRegistered={metrics.hasExpenseRegistered}
           onTriggerIncomePreset={handleTriggerIncomePreset}
           onTriggerExpensePreset={handleTriggerExpensePreset}
           onOpenCustomIncome={() => setQuickModal({ mode: 'income', targetDebt: null })}
@@ -1527,8 +1670,16 @@ export default function LifeRpgDashboard() {
                     <h2 className="font-display text-lg font-bold tracking-tight text-white sm:text-xl">
                       Deudas
                     </h2>
-                    <span className="font-mono-num rounded-md border border-[#ff2e55]/35 bg-[#ff2e55]/10 px-2 py-0.5 text-[11px] font-bold text-[#ff5c7c]">
-                      {activeDebts.length} {activeDebts.length === 1 ? 'activa' : 'activas'}
+                    <span
+                      className={`font-mono-num rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                        orderedDebts.length > 0
+                          ? 'border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff5c7c]'
+                          : 'border-white/10 bg-white/[0.04] text-slate-400'
+                      }`}
+                    >
+                      {orderedDebts.length === 0
+                        ? 'Sin registrar'
+                        : `${activeDebts.length} ${activeDebts.length === 1 ? 'activa' : 'activas'}`}
                     </span>
                   </div>
                   <p className="font-mono-num text-[11px] text-slate-400">
@@ -1546,9 +1697,21 @@ export default function LifeRpgDashboard() {
             </div>
 
             {orderedDebts.length === 0 ? (
-              <div className="neu-panel rounded-2xl p-6 text-center text-sm text-slate-400">
-                No tenés deudas registradas. Podés sumar una desde el botón{' '}
-                <strong className="text-slate-200">&quot;Nueva deuda&quot;</strong> en la barra superior.
+              <div className="neu-panel rounded-2xl p-6 text-center">
+                <p className="font-display text-sm font-semibold text-slate-200">
+                  Sin deudas registradas
+                </p>
+                <p className="mt-1 font-mono-num text-xs text-slate-400">
+                  Deudas personales, tarjetas de crédito y préstamos comienzan vacíos. Sumalos en el
+                  orden que prefieras.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setQuickModal({ mode: 'debt', targetDebt: null })}
+                  className="font-mono-num mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#ff2e55]/40 bg-[#ff2e55]/12 px-4 py-2 text-xs font-semibold text-[#ff6b85] transition hover:border-[#ff2e55] hover:bg-[#ff2e55]/20 hover:text-white"
+                >
+                  + Registrar deuda
+                </button>
               </div>
             ) : (
               <div className="space-y-3.5">
@@ -1601,17 +1764,17 @@ export default function LifeRpgDashboard() {
 
       <InitialSetupModal
         open={initialSetupOpen}
-        initialBankUsd={bankBalanceUsd}
-        initialCashUsd={cashBalanceUsd}
-        initialRate={usdArsRate}
+        initialBankUsd={rawBankUsd}
+        initialCashUsd={rawCashUsd}
+        initialRate={rawUsdArsRate}
         onClose={() => setInitialSetupOpen(false)}
         onSave={handleSaveInitialBalances}
       />
 
       <PayDebtModal
         debt={selectedDebt}
-        bankBalanceUsd={bankBalanceUsd}
-        cashBalanceUsd={cashBalanceUsd}
+        bankBalanceUsd={rawBankUsd}
+        cashBalanceUsd={rawCashUsd}
         onClose={() => setSelectedDebt(null)}
         onConfirm={handleConfirmDebtPayment}
       />
@@ -1620,7 +1783,7 @@ export default function LifeRpgDashboard() {
         mode={quickModal.mode}
         targetDebt={quickModal.targetDebt}
         activeDebts={activeDebts}
-        usdArsRate={usdArsRate}
+        usdArsRate={rawUsdArsRate}
         onClose={() => setQuickModal({ mode: null, targetDebt: null })}
         onSubmit={handleQuickSubmit}
       />

@@ -23,6 +23,8 @@ import {
 interface CashFlowDeckProps {
   totalIncome: number
   totalExpenses: number
+  hasIncomeRegistered: boolean
+  hasExpenseRegistered: boolean
   onTriggerIncomePreset: (preset: IncomePreset, customAmount?: number) => void
   onTriggerExpensePreset: (preset: ExpensePreset) => void
   onOpenCustomIncome: () => void
@@ -32,6 +34,8 @@ interface CashFlowDeckProps {
 export default function CashFlowDeck({
   totalIncome,
   totalExpenses,
+  hasIncomeRegistered,
+  hasExpenseRegistered,
   onTriggerIncomePreset,
   onTriggerExpensePreset,
   onOpenCustomIncome,
@@ -65,8 +69,14 @@ export default function CashFlowDeck({
                 <h2 className="font-display text-lg font-bold tracking-tight text-white">
                   Ingresos mensuales
                 </h2>
-                <span className="font-mono-num rounded-md border border-[#00ff9d]/30 bg-[#00ff9d]/10 px-2 py-0.5 text-[11px] font-bold text-[#00ff9d]">
-                  +{formatUsd(totalIncome)}
+                <span
+                  className={`font-mono-num rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                    hasIncomeRegistered
+                      ? 'border-[#00ff9d]/30 bg-[#00ff9d]/10 text-[#00ff9d]'
+                      : 'border-white/10 bg-white/[0.04] text-slate-400'
+                  }`}
+                >
+                  {hasIncomeRegistered ? `+${formatUsd(totalIncome)}` : 'Sin registrar'}
                 </span>
               </div>
               <p className="font-mono-num text-[11px] text-slate-400">
@@ -226,8 +236,14 @@ export default function CashFlowDeck({
                 <h2 className="font-display text-lg font-bold tracking-tight text-white">
                   Gastos cotidianos
                 </h2>
-                <span className="font-mono-num rounded-md border border-[#ff2e55]/35 bg-[#ff2e55]/12 px-2 py-0.5 text-[11px] font-bold text-[#ff5c7c]">
-                  -{formatUsd(totalExpenses)}
+                <span
+                  className={`font-mono-num rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                    hasExpenseRegistered
+                      ? 'border-[#ff2e55]/35 bg-[#ff2e55]/12 text-[#ff5c7c]'
+                      : 'border-white/10 bg-white/[0.04] text-slate-400'
+                  }`}
+                >
+                  {hasExpenseRegistered ? `-${formatUsd(totalExpenses)}` : 'Sin registrar'}
                 </span>
               </div>
               <p className="font-mono-num text-[11px] text-slate-400">

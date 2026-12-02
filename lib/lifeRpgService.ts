@@ -12,12 +12,17 @@ import type {
   TransactionType,
 } from '@/types/database'
 import {
-  DEFAULT_USD_ARS_RATE,
   buildRealProgression,
   computeLifeMetrics,
   getBuenosAiresDateIso,
   getBuenosAiresYearMonth,
 } from '@/lib/rpgLogic'
+
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
 
 function getAuthorizedProductionClient() {
   if (isIsolatedPreviewMode()) return null
@@ -71,39 +76,63 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       .from('profiles')
       .insert({
         id: userId,
-        username: 'Chicha',
+        username: 'CHICHA',
         current_level: 1,
-        current_xp: 250,
-        net_worth: 0,
+        current_xp: 0,
+        net_worth: null,
+        bank_balance_usd: null,
+        cash_balance_usd: null,
+        usd_ars_rate: null,
       })
       .select('*')
       .single()
-    if (createProfileErr) throw createProfileErr
-    profile = createdProfile as ProfileRow
+    if (createProfileErr) {
+      // Fallback si el esquema remoto aún tiene NOT NULL antes de aplicar 003
+      const { data: fallbackProfile, error: fallbackErr } = await client
+        .from('profiles')
+        .insert({
+          id: userId,
+          username: 'CHICHA',
+          current_level: 1,
+          current_xp: 0,
+          net_worth: 0,
+        })
+        .select('*')
+        .single()
+      if (fallbackErr) throw fallbackErr
+      profile = fallbackProfile as ProfileRow
+    } else {
+      profile = createdProfile as ProfileRow
+    }
   }
 
   const normalizedProfile: ProfileRow = {
     ...profile,
-    bank_balance_usd: Number(profile.bank_balance_usd ?? 0),
-    cash_balance_usd: Number(profile.cash_balance_usd ?? 0),
-    usd_ars_rate: Number(profile.usd_ars_rate ?? DEFAULT_USD_ARS_RATE),
+    username: profile.username || 'CHICHA',
+    current_level: Number(profile.current_level ?? 1) || 1,
+    current_xp: Number(profile.current_xp ?? 0) || 0,
+    net_worth: toNullableNumber(profile.net_worth),
+    bank_balance_usd: toNullableNumber(profile.bank_balance_usd),
+    cash_balance_usd: toNullableNumber(profile.cash_balance_usd),
+    usd_ars_rate: toNullableNumber(profile.usd_ars_rate),
   }
 
-  let physical = physRes.data as PhysicalStatsRow | null
-  if (!physical) {
-    const { data: createdPhys, error: createPhysErr } = await client
-      .from('physical_stats')
-      .insert({
+  const rawPhys = physRes.data as PhysicalStatsRow | null
+  const physical: PhysicalStatsRow = rawPhys
+    ? {
+        id: rawPhys.id,
+        user_id: rawPhys.user_id,
+        weight_kg: toNullableNumber(rawPhys.weight_kg),
+        target_weight_kg: toNullableNumber(rawPhys.target_weight_kg),
+        sportclub_sessions_week: toNullableNumber(rawPhys.sportclub_sessions_week),
+      }
+    : {
+        id: '',
         user_id: userId,
-        weight_kg: 82.4,
-        target_weight_kg: 76.0,
-        sportclub_sessions_week: 3,
-      })
-      .select('*')
-      .single()
-    if (createPhysErr) throw createPhysErr
-    physical = createdPhys as PhysicalStatsRow
-  }
+        weight_kg: null,
+        target_weight_kg: null,
+        sportclub_sessions_week: null,
+      }
 
   const debts = (debtsRes.data ?? []) as DebtRow[]
   const assets = (assetsRes.data ?? []) as AssetRow[]
@@ -118,19 +147,26 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
   })
 
   return {
-    profile: { ...normalizedProfile, net_worth: metrics.netWorth },
+    profile: {
+      ...normalizedProfile,
+      net_worth: metrics.hasFinancialData ? metrics.netWorth : null,
+    },
     debts,
     assets,
     physical,
     transactions,
     monthlyTransactions,
     snapshots,
-    progression: buildRealProgression(snapshots, {
-      liquidityUsd: metrics.totalLiquidity,
-      assetsUsd: metrics.totalAssets,
-      debtsUsd: metrics.totalDebt,
-      netWorthUsd: metrics.netWorth,
-    }),
+    progression: buildRealProgression(
+      snapshots,
+      {
+        liquidityUsd: metrics.totalLiquidity,
+        assetsUsd: metrics.totalAssets,
+        debtsUsd: metrics.totalDebt,
+        netWorthUsd: metrics.netWorth,
+      },
+      metrics.hasFinancialData,
+    ),
   }
 }
 
@@ -359,9 +395,9 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
 export async function persistInitialBalancesAtomic(
   userId: string,
   payload: {
-    bankBalanceUsd: number
-    cashBalanceUsd: number
-    usdArsRate: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
+    usdArsRate: number | null
     totalAssets: number
     totalDebt: number
     netWorth: number
@@ -391,6 +427,9 @@ export async function persistInitialBalancesAtomic(
   }
   if (!isMissingRpcError(error)) throw error
 
+  const liquidityTotal =
+    Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+
   // Fallback solo si 002a aún no fue aplicada en la base remota
   await Promise.all([
     syncProfileProgress(userId, {
@@ -401,12 +440,12 @@ export async function persistInitialBalancesAtomic(
     }),
     insertTransactionRow(userId, {
       type: 'initial_balance',
-      amount: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      amount: liquidityTotal,
       description: payload.description,
       currency: 'USD',
     }),
     upsertDailyFinancialSnapshot(userId, {
-      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      liquidityUsd: liquidityTotal,
       assetsUsd: payload.totalAssets,
       debtsUsd: payload.totalDebt,
       netWorthUsd: payload.netWorth,
@@ -423,8 +462,8 @@ export async function persistIncomeAtomic(
     txType: TransactionType
     nextLevel: number
     nextXp: number
-    bankBalanceUsd: number
-    cashBalanceUsd: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
     totalAssets: number
     totalDebt: number
     netWorth: number
@@ -460,6 +499,9 @@ export async function persistIncomeAtomic(
   }
   if (!isMissingRpcError(error)) throw error
 
+  const liquidityTotal =
+    Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+
   await Promise.all([
     insertTransactionRow(userId, {
       type: payload.txType,
@@ -477,7 +519,7 @@ export async function persistIncomeAtomic(
       net_worth: payload.netWorth,
     }),
     upsertDailyFinancialSnapshot(userId, {
-      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      liquidityUsd: liquidityTotal,
       assetsUsd: payload.totalAssets,
       debtsUsd: payload.totalDebt,
       netWorthUsd: payload.netWorth,
@@ -494,8 +536,8 @@ export async function persistExpenseAtomic(
     cardNextTotal?: number
     amountUsd: number
     txType: TransactionType
-    bankBalanceUsd: number
-    cashBalanceUsd: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
     totalAssets: number
     totalDebt: number
     netWorth: number
@@ -529,6 +571,9 @@ export async function persistExpenseAtomic(
   }
   if (!isMissingRpcError(error)) throw error
 
+  const liquidityTotal =
+    Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+
   const ops: Array<Promise<unknown>> = [
     insertTransactionRow(userId, {
       type: payload.txType,
@@ -544,7 +589,7 @@ export async function persistExpenseAtomic(
       net_worth: payload.netWorth,
     }),
     upsertDailyFinancialSnapshot(userId, {
-      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      liquidityUsd: liquidityTotal,
       assetsUsd: payload.totalAssets,
       debtsUsd: payload.totalDebt,
       netWorthUsd: payload.netWorth,
@@ -567,8 +612,8 @@ export async function persistDebtPaymentAtomic(
     debtIsActive: boolean
     nextLevel: number
     nextXp: number
-    bankBalanceUsd: number
-    cashBalanceUsd: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
     totalAssets: number
     totalDebt: number
     netWorth: number
@@ -599,6 +644,9 @@ export async function persistDebtPaymentAtomic(
   }
   if (!isMissingRpcError(error)) throw error
 
+  const liquidityTotal =
+    Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+
   await Promise.all([
     updateDebtRow(payload.debtId, {
       paid_amount: payload.nextPaidAmount,
@@ -620,7 +668,7 @@ export async function persistDebtPaymentAtomic(
       payment_source: payload.source,
     }),
     upsertDailyFinancialSnapshot(userId, {
-      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      liquidityUsd: liquidityTotal,
       assetsUsd: payload.totalAssets,
       debtsUsd: payload.totalDebt,
       netWorthUsd: payload.netWorth,
@@ -640,8 +688,8 @@ export async function persistAssetAdditionAtomic(
     funding: 'initial' | 'bank' | 'cash'
     nextLevel: number
     nextXp: number
-    bankBalanceUsd: number
-    cashBalanceUsd: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
     totalAssets: number
     totalDebt: number
     netWorth: number
@@ -674,6 +722,9 @@ export async function persistAssetAdditionAtomic(
   }
   if (!isMissingRpcError(error)) throw error
 
+  const liquidityTotal =
+    Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+
   const inserted = await insertAssetRow(userId, {
     name: payload.name,
     value_amount: payload.valueUsd,
@@ -698,7 +749,7 @@ export async function persistAssetAdditionAtomic(
       payment_source: payload.funding,
     }),
     upsertDailyFinancialSnapshot(userId, {
-      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      liquidityUsd: liquidityTotal,
       assetsUsd: payload.totalAssets,
       debtsUsd: payload.totalDebt,
       netWorthUsd: payload.netWorth,
@@ -716,8 +767,8 @@ export async function persistDebtCreationAtomic(
     currency: CurrencyCode
     originalAmount: number
     txType: TransactionType
-    bankBalanceUsd: number
-    cashBalanceUsd: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
     totalAssets: number
     totalDebt: number
     netWorth: number
@@ -748,6 +799,9 @@ export async function persistDebtCreationAtomic(
   }
   if (!isMissingRpcError(error)) throw error
 
+  const liquidityTotal =
+    Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+
   const inserted = await insertDebtRow(userId, {
     name: payload.name,
     total_amount: payload.totalUsd,
@@ -765,7 +819,7 @@ export async function persistDebtCreationAtomic(
       original_amount: payload.originalAmount,
     }),
     upsertDailyFinancialSnapshot(userId, {
-      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      liquidityUsd: liquidityTotal,
       assetsUsd: payload.totalAssets,
       debtsUsd: payload.totalDebt,
       netWorthUsd: payload.netWorth,
@@ -777,9 +831,28 @@ export async function persistDebtCreationAtomic(
 export async function updatePhysicalStatsRow(
   physicalId: string,
   patch: Partial<Pick<PhysicalStatsRow, 'weight_kg' | 'target_weight_kg' | 'sportclub_sessions_week'>>,
-) {
+  userId?: string,
+): Promise<string | null> {
   const client = getAuthorizedProductionClient()
-  if (!client) return
-  const { error } = await client.from('physical_stats').update(patch).eq('id', physicalId)
+  if (!client) return physicalId || null
+
+  if (physicalId) {
+    const { error } = await client.from('physical_stats').update(patch).eq('id', physicalId)
+    if (error) throw error
+    return physicalId
+  }
+
+  if (!userId) return null
+  const { data, error } = await client
+    .from('physical_stats')
+    .insert({
+      user_id: userId,
+      weight_kg: patch.weight_kg ?? null,
+      target_weight_kg: patch.target_weight_kg ?? null,
+      sportclub_sessions_week: patch.sportclub_sessions_week ?? null,
+    })
+    .select('id')
+    .single()
   if (error) throw error
+  return (data as { id?: string } | null)?.id ?? null
 }

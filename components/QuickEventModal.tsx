@@ -7,7 +7,7 @@ import {
   INCOME_PRESETS,
   convertToUsd,
   formatUsd,
-  getEffectiveUsdArsRate,
+  hasRegisteredUsdArsRate,
 } from '@/lib/rpgLogic'
 import type {
   AssetFundingSource,
@@ -41,7 +41,7 @@ interface QuickEventModalProps {
   mode: QuickModalMode
   targetDebt: DebtRow | null
   activeDebts: DebtRow[]
-  usdArsRate: number
+  usdArsRate: number | null
   onClose: () => void
   onSubmit: (mode: Exclude<QuickModalMode, null>, payload: QuickEventPayload) => void
 }
@@ -56,6 +56,7 @@ export default function QuickEventModal({
 }: QuickEventModalProps) {
   const [amount, setAmount] = useState('')
   const [currency, setCurrency] = useState<CurrencyCode>('USD')
+  const [customRateRaw, setCustomRateRaw] = useState('')
   const [label, setLabel] = useState('')
   const [category, setCategory] = useState('Tecnología')
   const [liquidityAccount, setLiquidityAccount] = useState<LiquidityAccount>('bank')
@@ -65,7 +66,13 @@ export default function QuickEventModal({
   const [debtCategory, setDebtCategory] = useState<DebtCategory>('card')
   const [isInitialDebt, setIsInitialDebt] = useState(true)
 
-  const rate = getEffectiveUsdArsRate(usdArsRate)
+  const hasSavedRate = hasRegisteredUsdArsRate(usdArsRate)
+  const parsedCustomRate = Number(customRateRaw.replace(/[^\d]/g, '')) || 0
+  const effectiveRate = hasSavedRate
+    ? Number(usdArsRate)
+    : parsedCustomRate > 0
+      ? parsedCustomRate
+      : null
   const cardDebts = activeDebts.filter(
     (d) =>
       d.debt_category === 'card' ||
@@ -77,30 +84,16 @@ export default function QuickEventModal({
 
   useEffect(() => {
     setCurrency('USD')
+    setCustomRateRaw('')
     setLiquidityAccount('bank')
     setExpenseSource('bank')
     setAssetFunding('initial')
     setDebtCategory('card')
     setIsInitialDebt(true)
     setCardDebtId(selectableCards[0]?.id ?? '')
-
-    if (mode === 'income') {
-      setAmount('650')
-      setLabel('MSL Factory (Proyectos web y automatizaciones)')
-    } else if (mode === 'expense') {
-      setAmount('24')
-      setLabel('Delivery: Burger Couple (Hamburguesas dobles)')
-    } else if (mode === 'debt-increase') {
-      setAmount('150')
-      setLabel('Nuevo consumo / interés')
-    } else if (mode === 'debt') {
-      setAmount('1200')
-      setLabel('')
-    } else if (mode === 'asset') {
-      setAmount('320')
-      setLabel('')
-      setCategory('Tecnología')
-    }
+    setAmount('')
+    setLabel('')
+    setCategory('Tecnología')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, targetDebt])
 
@@ -116,7 +109,13 @@ export default function QuickEventModal({
   if (!mode) return null
 
   const numericOriginal = Number(String(amount).replace(/[^\d]/g, '')) || 0
-  const amountUsd = convertToUsd(numericOriginal, currency, rate)
+  const needsRate = currency === 'ARS' && effectiveRate === null
+  const amountUsd =
+    currency === 'USD'
+      ? convertToUsd(numericOriginal, 'USD')
+      : effectiveRate !== null
+        ? convertToUsd(numericOriginal, 'ARS', effectiveRate)
+        : 0
 
   const config = {
     income: {
@@ -185,7 +184,10 @@ export default function QuickEventModal({
   const Icon = config.icon
   const needsCardSelection = mode === 'expense' && expenseSource === 'card' && !cardDebtId
   const isDisabled =
-    amountUsd <= 0 || ((mode === 'debt' || mode === 'asset') && !label.trim()) || needsCardSelection
+    amountUsd <= 0 ||
+    needsRate ||
+    ((mode === 'debt' || mode === 'asset') && !label.trim()) ||
+    needsCardSelection
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -513,10 +515,31 @@ export default function QuickEventModal({
               />
             </div>
 
-            {currency === 'ARS' && numericOriginal > 0 && (
+            {currency === 'ARS' && !hasSavedRate && (
+              <div className="mt-2 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] p-2.5">
+                <label className="font-mono-num mb-1 block text-[10px] font-semibold text-amber-200">
+                  Cotización USD/ARS sin registrar · Ingresá la cotización para convertir
+                </label>
+                <div className="relative">
+                  <span className="font-mono-num pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">
+                    ARS
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={customRateRaw ? parsedCustomRate.toLocaleString('es-AR') : ''}
+                    onChange={(e) => setCustomRateRaw(e.target.value.replace(/[^\d]/g, ''))}
+                    placeholder="Ej: 1200"
+                    className="font-mono-num w-full rounded-lg border border-white/10 bg-[#0b0d12] py-1.5 pl-11 pr-3 text-right text-xs font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00e5ff]/60"
+                  />
+                </div>
+              </div>
+            )}
+
+            {currency === 'ARS' && numericOriginal > 0 && effectiveRate !== null && (
               <p className="mt-1 font-mono-num text-[11px] text-[#00e5ff]">
                 Equivalente consolidado: <strong>{formatUsd(amountUsd)}</strong> (TC{' '}
-                {rate.toLocaleString('es-AR')} ARS/USD)
+                {effectiveRate.toLocaleString('es-AR')} ARS/USD)
               </p>
             )}
           </div>

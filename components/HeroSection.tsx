@@ -9,6 +9,7 @@ import {
   formatUsd,
   getPlayerRank,
   getXpToNextLevel,
+  hasRegisteredUsdArsRate,
   type LifePhaseMeta,
 } from '@/lib/rpgLogic'
 import type { ProfileRow } from '@/types/database'
@@ -21,6 +22,13 @@ interface HeroSectionProps {
   showStatePreviewControls: boolean
   onOpenInitialSetup: () => void
   metrics: {
+    hasBankRegistered: boolean
+    hasCashRegistered: boolean
+    hasLiquidityRegistered: boolean
+    hasAssetsRegistered: boolean
+    hasDebtsRegistered: boolean
+    hasMonthlyFlowRegistered: boolean
+    hasFinancialData: boolean
     bankBalanceUsd: number
     cashBalanceUsd: number
     totalLiquidity: number
@@ -31,12 +39,12 @@ interface HeroSectionProps {
     monthlyNetFlow: number
     availableMoney: number
     netWorth: number
-    debtPaidPct: number
-    phase: LifePhaseMeta
-    amountToNextPhase: number
+    debtPaidPct: number | null
+    phase: LifePhaseMeta | null
+    amountToNextPhase: number | null
     nextPhaseName: string | null
   }
-  financialHealth: number
+  financialHealth: number | null
   eventFeedback: {
     id: number
     kind: 'positive' | 'warning' | 'levelUp'
@@ -56,9 +64,17 @@ export default function HeroSection({
   eventFeedback,
 }: HeroSectionProps) {
   const rank = getPlayerRank(profile.current_level)
-  const xpToNext = getXpToNextLevel(profile.current_level)
-  const xpPercent = Math.min(100, Math.round((profile.current_xp / xpToNext) * 100))
+  const xpToNext = Math.max(1, getXpToNextLevel(profile.current_level))
+  const safeXp = Math.max(0, Number(profile.current_xp) || 0)
+  const xpPercent = Math.max(0, Math.min(100, Math.round((safeXp / xpToNext) * 100)))
   const {
+    hasBankRegistered,
+    hasCashRegistered,
+    hasLiquidityRegistered,
+    hasAssetsRegistered,
+    hasDebtsRegistered,
+    hasMonthlyFlowRegistered,
+    hasFinancialData,
     phase,
     bankBalanceUsd,
     cashBalanceUsd,
@@ -72,16 +88,21 @@ export default function HeroSection({
     nextPhaseName,
   } = metrics
 
+  const hasRateRegistered = hasRegisteredUsdArsRate(profile.usd_ars_rate)
   const isPositiveNetWorth = netWorth >= 0
-  const isLowHealth = financialHealth <= 45
+  const isHealthPending = financialHealth === null
+  const isLowHealth = financialHealth !== null && financialHealth <= 45
   const phaseList = [LIFE_PHASES.survival, LIFE_PHASES.rowing, LIFE_PHASES.expansion]
+  const stageAccentHex = phase?.accentHex ?? '#00e5ff'
 
   const healthBarGradient =
-    financialHealth > 65
-      ? 'from-[#00e5ff] via-[#00ff9d] to-emerald-300'
-      : financialHealth > 35
-        ? 'from-amber-500 via-orange-400 to-yellow-300'
-        : 'from-[#d9143c] via-[#ff2e55] to-orange-500'
+    financialHealth === null
+      ? 'from-slate-600 to-slate-500'
+      : financialHealth > 65
+        ? 'from-[#00e5ff] via-[#00ff9d] to-emerald-300'
+        : financialHealth > 35
+          ? 'from-amber-500 via-orange-400 to-yellow-300'
+          : 'from-[#d9143c] via-[#ff2e55] to-orange-500'
 
   return (
     <section className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
@@ -117,7 +138,9 @@ export default function HeroSection({
                 {rank.title}
               </h2>
               <p className="font-mono-num mt-0.5 text-[11px] text-slate-400">
-                Deuda pagada: {metrics.debtPaidPct}%
+                {metrics.debtPaidPct === null
+                  ? 'Sin deudas registradas'
+                  : `Deuda pagada: ${metrics.debtPaidPct}%`}
               </p>
             </div>
           </div>
@@ -138,15 +161,15 @@ export default function HeroSection({
               <div
                 className="h-full rounded-full bg-gradient-to-r from-[#00e5ff] via-[#00ff9d] to-[#74ffc8] transition-all duration-700 ease-out"
                 style={{
-                  width: `${Math.max(3, xpPercent)}%`,
-                  boxShadow: '0 0 14px rgba(0, 255, 157, 0.45)',
+                  width: `${xpPercent > 0 ? Math.max(3, xpPercent) : 0}%`,
+                  boxShadow: xpPercent > 0 ? '0 0 14px rgba(0, 255, 157, 0.45)' : 'none',
                 }}
               />
             </div>
 
             <div className="mt-2 flex items-baseline justify-between font-mono-num text-xs">
               <span className="font-bold text-[#00ff9d]">
-                {profile.current_xp.toLocaleString('es-AR')}
+                {safeXp.toLocaleString('es-AR')}
               </span>
               <span className="text-[11px] text-slate-400">
                 / {xpToNext.toLocaleString('es-AR')} exp.
@@ -159,24 +182,41 @@ export default function HeroSection({
             <div className="mb-1.5 flex items-center justify-between text-[11px]">
               <span className="font-mono-num flex items-center gap-1.5 font-semibold text-slate-300">
                 <HeartPulse
-                  className={`h-3.5 w-3.5 ${isLowHealth ? 'text-[#ff2e55]' : 'text-[#00ff9d]'}`}
+                  className={`h-3.5 w-3.5 ${
+                    isHealthPending
+                      ? 'text-slate-400'
+                      : isLowHealth
+                        ? 'text-[#ff2e55]'
+                        : 'text-[#00ff9d]'
+                  }`}
                 />
                 Salud financiera
               </span>
               <span
                 className={`font-mono-num font-bold ${
-                  isLowHealth ? 'text-[#ff4d6d]' : 'text-slate-100'
+                  isHealthPending
+                    ? 'text-slate-400'
+                    : isLowHealth
+                      ? 'text-[#ff4d6d]'
+                      : 'text-slate-100'
                 }`}
               >
-                {financialHealth}/100
+                {isHealthPending ? 'Pendiente' : `${financialHealth}/100`}
               </span>
             </div>
             <div className="h-3 w-full overflow-hidden rounded-full bg-[#090b0f] ring-1 ring-white/[0.06]">
               <div
                 className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${healthBarGradient}`}
-                style={{ width: `${Math.max(4, financialHealth)}%` }}
+                style={{
+                  width: `${financialHealth !== null ? Math.max(4, financialHealth) : 0}%`,
+                }}
               />
             </div>
+            {isHealthPending && (
+              <p className="font-mono-num mt-1.5 text-[10px] text-slate-500">
+                Pendiente de evaluación · Cargá tus datos para calcularla
+              </p>
+            )}
           </div>
         </div>
 
@@ -187,7 +227,7 @@ export default function HeroSection({
             Próximo nivel
           </span>
           <span className="font-mono-num text-xs font-bold text-slate-100">
-            Faltan {(xpToNext - profile.current_xp).toLocaleString('es-AR')} exp.
+            Faltan {Math.max(0, xpToNext - safeXp).toLocaleString('es-AR')} exp.
           </span>
         </div>
       </div>
@@ -197,7 +237,7 @@ export default function HeroSection({
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
           style={{
-            background: `linear-gradient(90deg, transparent, ${phase.accentHex}, #c084fc, transparent)`,
+            background: `linear-gradient(90deg, transparent, ${stageAccentHex}, #c084fc, transparent)`,
           }}
         />
 
@@ -205,17 +245,23 @@ export default function HeroSection({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="font-display text-xl font-bold tracking-tight text-white sm:text-2xl">
-              {profile.username}
+              {profile.username.toUpperCase()}
             </h2>
-            <span
-              className={`font-mono-num rounded-md border px-2.5 py-0.5 text-[11px] font-bold tracking-wide ${phase.badgeClass}`}
-            >
-              Fase {phase.phaseNumber} · {phase.name}
-            </span>
+            {phase ? (
+              <span
+                className={`font-mono-num rounded-md border px-2.5 py-0.5 text-[11px] font-bold tracking-wide ${phase.badgeClass}`}
+              >
+                Fase {phase.phaseNumber} · {phase.name}
+              </span>
+            ) : (
+              <span className="font-mono-num rounded-md border border-slate-500/35 bg-slate-500/10 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-slate-300">
+                Partida nueva · Pendiente
+              </span>
+            )}
           </div>
           <span className="font-mono-num inline-flex items-center gap-1.5 text-[11px] text-slate-400">
             <Target className="h-3.5 w-3.5 text-[#00e5ff]" />
-            Objetivo financiero activo
+            {phase ? 'Objetivo financiero activo' : 'Sin objetivos evaluados'}
           </span>
         </div>
 
@@ -231,24 +277,34 @@ export default function HeroSection({
         {/* Progreso entre etapas */}
         <div className="mt-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-slate-200">{phase.headline}</span>
-            {nextPhaseName ? (
-              <span className="font-mono-num text-[11px] text-slate-400">
-                Faltan{' '}
-                <strong className="text-[#00ff9d]">{formatUsd(amountToNextPhase)}</strong> para{' '}
-                <strong className="text-white">{nextPhaseName}</strong>
-              </span>
+            <span className="font-medium text-slate-200">
+              {phase
+                ? phase.headline
+                : 'Sin situación financiera registrada · Comenzá por la sección que prefieras'}
+            </span>
+            {phase ? (
+              nextPhaseName && amountToNextPhase !== null ? (
+                <span className="font-mono-num text-[11px] text-slate-400">
+                  Faltan{' '}
+                  <strong className="text-[#00ff9d]">{formatUsd(amountToNextPhase)}</strong> para{' '}
+                  <strong className="text-white">{nextPhaseName}</strong>
+                </span>
+              ) : (
+                <span className="font-mono-num text-[11px] font-bold text-[#00ff9d]">
+                  Etapa de expansión alcanzada
+                </span>
+              )
             ) : (
-              <span className="font-mono-num text-[11px] font-bold text-[#00ff9d]">
-                Etapa de expansión alcanzada
+              <span className="font-mono-num text-[11px] text-slate-500">
+                0 objetivos completados
               </span>
             )}
           </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {phaseList.map((item) => {
-              const isCurrent = item.id === phase.id
-              const isUnlocked = phase.phaseNumber >= item.phaseNumber
+              const isCurrent = Boolean(phase && item.id === phase.id)
+              const isUnlocked = Boolean(phase && phase.phaseNumber >= item.phaseNumber)
               return (
                 <div
                   key={item.id}
@@ -300,9 +356,11 @@ export default function HeroSection({
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] transition-all duration-500"
           style={{
-            background: isPositiveNetWorth
-              ? 'linear-gradient(90deg, transparent, #00ff9d, #00e5ff)'
-              : 'linear-gradient(90deg, transparent, #ff2e55, #ff6b2b)',
+            background: !hasFinancialData
+              ? 'linear-gradient(90deg, transparent, #64748b, #00e5ff)'
+              : isPositiveNetWorth
+                ? 'linear-gradient(90deg, transparent, #00ff9d, #00e5ff)'
+                : 'linear-gradient(90deg, transparent, #ff2e55, #ff6b2b)',
           }}
         />
 
@@ -312,7 +370,13 @@ export default function HeroSection({
               Patrimonio neto
             </span>
             <Scale
-              className={`h-4 w-4 ${isPositiveNetWorth ? 'text-[#00ff9d]' : 'text-[#ff2e55]'}`}
+              className={`h-4 w-4 ${
+                !hasFinancialData
+                  ? 'text-slate-400'
+                  : isPositiveNetWorth
+                    ? 'text-[#00ff9d]'
+                    : 'text-[#ff2e55]'
+              }`}
             />
           </div>
 
@@ -320,25 +384,42 @@ export default function HeroSection({
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
               Liquidez + Activos − Deudas
             </span>
-            <div
-              className={`font-mono-num mt-2 text-3xl font-bold tracking-tight transition-colors duration-300 ${
-                isPositiveNetWorth
-                  ? 'text-[#00ff9d] drop-shadow-[0_0_16px_rgba(0,255,157,0.3)]'
-                  : 'text-[#ff2e55] drop-shadow-[0_0_16px_rgba(255,46,85,0.3)]'
-              }`}
-            >
-              {formatSignedUsd(netWorth)}
-            </div>
+            {hasFinancialData ? (
+              <>
+                <div
+                  className={`font-mono-num mt-2 text-3xl font-bold tracking-tight transition-colors duration-300 ${
+                    isPositiveNetWorth
+                      ? 'text-[#00ff9d] drop-shadow-[0_0_16px_rgba(0,255,157,0.3)]'
+                      : 'text-[#ff2e55] drop-shadow-[0_0_16px_rgba(255,46,85,0.3)]'
+                  }`}
+                >
+                  {formatSignedUsd(netWorth)}
+                </div>
 
-            <span
-              className={`font-mono-num mt-2.5 inline-flex items-center rounded-md border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${
-                isPositiveNetWorth
-                  ? 'border-[#00ff9d]/35 bg-[#00ff9d]/12 text-[#00ff9d]'
-                  : 'border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff5c7c]'
-              }`}
-            >
-              {isPositiveNetWorth ? 'Patrimonio positivo' : 'Patrimonio negativo'}
-            </span>
+                <span
+                  className={`font-mono-num mt-2.5 inline-flex items-center rounded-md border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${
+                    isPositiveNetWorth
+                      ? 'border-[#00ff9d]/35 bg-[#00ff9d]/12 text-[#00ff9d]'
+                      : 'border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff5c7c]'
+                  }`}
+                >
+                  {netWorth > 0
+                    ? 'Patrimonio positivo'
+                    : netWorth < 0
+                      ? 'Patrimonio negativo'
+                      : 'Patrimonio en cero'}
+                </span>
+              </>
+            ) : (
+              <>
+                <div className="font-mono-num mt-2 text-2xl font-bold tracking-tight text-slate-400">
+                  Sin registrar
+                </div>
+                <span className="font-mono-num mt-2.5 inline-flex items-center rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-slate-400">
+                  Pendiente de carga
+                </span>
+              </>
+            )}
           </div>
 
           {/* Dinero disponible real (Banco + Efectivo) */}
@@ -350,22 +431,36 @@ export default function HeroSection({
               </span>
               <span
                 className={`font-mono-num text-sm font-bold ${
-                  availableMoney >= 0 ? 'text-[#00e5ff]' : 'text-orange-400'
+                  !hasLiquidityRegistered
+                    ? 'text-slate-500'
+                    : availableMoney >= 0
+                      ? 'text-[#00e5ff]'
+                      : 'text-orange-400'
                 }`}
               >
-                {formatSignedUsd(availableMoney)}
+                {hasLiquidityRegistered ? formatSignedUsd(availableMoney) : 'Sin registrar'}
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.05] pt-1.5 font-mono-num text-[10px] text-slate-400">
-              <span>Banco: {formatUsd(bankBalanceUsd)}</span>
-              <span>Efectivo: {formatUsd(cashBalanceUsd)}</span>
+              <span>Banco: {hasBankRegistered ? formatUsd(bankBalanceUsd) : 'Sin registrar'}</span>
+              <span>
+                Efectivo: {hasCashRegistered ? formatUsd(cashBalanceUsd) : 'Sin registrar'}
+              </span>
               <button
                 type="button"
                 onClick={onOpenInitialSetup}
                 className="cursor-pointer font-semibold text-[#00e5ff] hover:underline"
               >
-                Ajustar
+                {hasLiquidityRegistered || hasRateRegistered ? 'Ajustar' : 'Cargar'}
               </button>
+            </div>
+            <div className="flex items-center justify-between border-t border-white/[0.04] pt-1.5 font-mono-num text-[10px] text-slate-500">
+              <span>Cotización USD/ARS</span>
+              <span className={hasRateRegistered ? 'text-slate-300' : 'text-slate-500'}>
+                {hasRateRegistered
+                  ? `ARS ${Math.round(Number(profile.usd_ars_rate)).toLocaleString('es-AR')}`
+                  : 'Sin registrar'}
+              </span>
             </div>
           </div>
         </div>
@@ -374,30 +469,46 @@ export default function HeroSection({
         <div className="mt-4 space-y-2">
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
             <span className="font-mono-num text-[11px] text-slate-400">+ Liquidez</span>
-            <span className="font-mono-num text-xs font-bold text-[#00e5ff]">
-              {formatSignedUsd(totalLiquidity)}
+            <span
+              className={`font-mono-num text-xs font-bold ${
+                hasLiquidityRegistered ? 'text-[#00e5ff]' : 'text-slate-500'
+              }`}
+            >
+              {hasLiquidityRegistered ? formatSignedUsd(totalLiquidity) : 'Sin registrar'}
             </span>
           </div>
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
             <span className="font-mono-num text-[11px] text-slate-400">+ Activos</span>
-            <span className="font-mono-num text-xs font-bold text-[#00ff9d]">
-              +{formatUsd(totalAssets)}
+            <span
+              className={`font-mono-num text-xs font-bold ${
+                hasAssetsRegistered ? 'text-[#00ff9d]' : 'text-slate-500'
+              }`}
+            >
+              {hasAssetsRegistered ? `+${formatUsd(totalAssets)}` : 'Sin registrar'}
             </span>
           </div>
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
             <span className="font-mono-num text-[11px] text-slate-400">− Deudas</span>
-            <span className="font-mono-num text-xs font-bold text-[#ff2e55]">
-              -{formatUsd(totalDebt)}
+            <span
+              className={`font-mono-num text-xs font-bold ${
+                hasDebtsRegistered ? 'text-[#ff2e55]' : 'text-slate-500'
+              }`}
+            >
+              {hasDebtsRegistered ? `-${formatUsd(totalDebt)}` : 'Sin registrar'}
             </span>
           </div>
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
             <span className="font-mono-num text-[11px] text-slate-400">Flujo del mes</span>
             <span
               className={`font-mono-num text-xs font-bold ${
-                monthlyNetFlow >= 0 ? 'text-[#00ff9d]' : 'text-orange-400'
+                !hasMonthlyFlowRegistered
+                  ? 'text-slate-500'
+                  : monthlyNetFlow >= 0
+                    ? 'text-[#00ff9d]'
+                    : 'text-orange-400'
               }`}
             >
-              {formatSignedUsd(monthlyNetFlow)}
+              {hasMonthlyFlowRegistered ? formatSignedUsd(monthlyNetFlow) : 'Sin registrar'}
             </span>
           </div>
         </div>

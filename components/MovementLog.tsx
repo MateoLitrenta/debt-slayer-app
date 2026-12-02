@@ -129,7 +129,9 @@ export default function MovementLog({ entries }: { entries: TransactionRow[] }) 
         <div className="max-h-[320px] flex-1 space-y-2 overflow-y-auto px-3.5 py-3 font-mono-num text-xs leading-relaxed">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-emerald-500/60">
-              &gt; Todavía no hay movimientos para este filtro.
+              {entries.length === 0
+                ? '> Partida nueva · Todavía no hay movimientos registrados.'
+                : '> Todavía no hay movimientos para este filtro.'}
             </div>
           ) : (
             filtered.map((entry) => {

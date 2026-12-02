@@ -72,9 +72,11 @@ function FinancialTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export default function ProgressionChart({ data }: { data: ProgressionPoint[] }) {
-  const latest = data[data.length - 1] ?? { deudaTotal: 0, activosTotales: 0, netWorth: 0 }
-  const first = data[0] ?? { netWorth: 0 }
-  const netWorthDelta = latest.netWorth - first.netWorth
+  const hasEnoughSeries = data.length >= 2
+  const singlePoint = data.length === 1 ? data[0] : null
+  const latest = data.length > 0 ? data[data.length - 1] : null
+  const first = data.length > 0 ? data[0] : null
+  const netWorthDelta = latest && first ? latest.netWorth - first.netWorth : null
 
   return (
     <section className="neu-panel flex h-full flex-col rounded-2xl p-5">
@@ -110,81 +112,137 @@ export default function ProgressionChart({ data }: { data: ProgressionPoint[] })
       </div>
 
       <div className="neu-inset flex-1 rounded-xl p-3 pt-4">
-        <div className="h-[260px] w-full sm:h-[280px]">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={data} margin={{ top: 10, right: 14, left: 0, bottom: 4 }}>
-              <CartesianGrid
-                stroke="rgba(255,255,255,0.05)"
-                strokeDasharray="3 4"
-                vertical={false}
-              />
-              <XAxis
-                dataKey="label"
-                stroke="#64748b"
-                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'monospace' }}
-                tickLine={false}
-                axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
-              />
-              <YAxis
-                stroke="#64748b"
-                tickFormatter={formatCompactUsd}
-                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'monospace' }}
-                tickLine={false}
-                axisLine={false}
-                width={58}
-              />
-              <ReferenceLine y={0} stroke="rgba(255,255,255,0.22)" strokeDasharray="4 4" />
-              <Tooltip
-                content={<FinancialTooltip />}
-                cursor={{ stroke: 'rgba(255,255,255,0.14)', strokeDasharray: '4 4' }}
-              />
-              <Line
-                type="monotone"
-                dataKey="deudaTotal"
-                name="Deudas"
-                stroke="#ff2e55"
-                strokeWidth={2.5}
-                dot={{ r: 3, fill: '#0f1115', stroke: '#ff2e55', strokeWidth: 2 }}
-                activeDot={{ r: 5.5, fill: '#ff2e55', stroke: '#ffd0d9', strokeWidth: 2 }}
-                animationDuration={500}
-              />
-              <Line
-                type="monotone"
-                dataKey="activosTotales"
-                name="Activos"
-                stroke="#00ff9d"
-                strokeWidth={2.5}
-                dot={{ r: 3, fill: '#0f1115', stroke: '#00ff9d', strokeWidth: 2 }}
-                activeDot={{ r: 5.5, fill: '#00ff9d', stroke: '#d4ffee', strokeWidth: 2 }}
-                animationDuration={500}
-              />
-              <Line
-                type="monotone"
-                dataKey="netWorth"
-                name="Patrimonio neto"
-                stroke="#fde047"
-                strokeWidth={3}
-                dot={{ r: 3.5, fill: '#0f1115', stroke: '#fef9c3', strokeWidth: 2 }}
-                activeDot={{ r: 6, fill: '#fde047', stroke: '#ffffff', strokeWidth: 2 }}
-                animationDuration={500}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
+        {data.length === 0 ? (
+          <div className="flex h-[260px] flex-col items-center justify-center px-4 text-center sm:h-[280px]">
+            <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] text-slate-400">
+              <Activity className="h-5 w-5" />
+            </div>
+            <p className="font-display text-sm font-semibold text-slate-200">
+              Sin historial financiero registrado
+            </p>
+            <p className="mt-1.5 max-w-sm font-mono-num text-[11px] leading-relaxed text-slate-400">
+              Cuando registres tus saldos, activos, deudas o movimientos, el gráfico trazará tu
+              evolución real día a día sin datos inventados ni curvas interpoladas.
+            </p>
+          </div>
+        ) : !hasEnoughSeries && singlePoint ? (
+          <div className="flex h-[260px] flex-col items-center justify-center px-4 text-center sm:h-[280px]">
+            <span className="font-mono-num rounded-md border border-[#fde047]/30 bg-[#fde047]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#fde047]">
+              Primer punto real · {singlePoint.label}
+            </span>
+            <div className="mt-4 grid w-full max-w-md grid-cols-3 gap-2 font-mono-num">
+              <div className="rounded-lg border border-white/[0.06] bg-[#10131a] px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Activos + caja</div>
+                <div className="mt-0.5 text-xs font-bold text-[#00ff9d]">
+                  {formatUsd(singlePoint.activosTotales)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-white/[0.06] bg-[#10131a] px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Deudas</div>
+                <div className="mt-0.5 text-xs font-bold text-[#ff4d6d]">
+                  {formatUsd(singlePoint.deudaTotal)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-white/[0.06] bg-[#10131a] px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Patrimonio</div>
+                <div
+                  className={`mt-0.5 text-xs font-bold ${
+                    singlePoint.netWorth >= 0 ? 'text-[#fde047]' : 'text-[#ff5c7c]'
+                  }`}
+                >
+                  {formatSignedUsd(singlePoint.netWorth)}
+                </div>
+              </div>
+            </div>
+            <p className="mt-3 max-w-sm font-mono-num text-[11px] leading-relaxed text-slate-400">
+              Se necesitan al menos 2 fechas con snapshots reales para trazar la línea de evolución.
+            </p>
+          </div>
+        ) : (
+          <div className="h-[260px] w-full sm:h-[280px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={data} margin={{ top: 10, right: 14, left: 0, bottom: 4 }}>
+                <CartesianGrid
+                  stroke="rgba(255,255,255,0.05)"
+                  strokeDasharray="3 4"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="label"
+                  stroke="#64748b"
+                  tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'monospace' }}
+                  tickLine={false}
+                  axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
+                />
+                <YAxis
+                  stroke="#64748b"
+                  tickFormatter={formatCompactUsd}
+                  tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'monospace' }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={58}
+                />
+                <ReferenceLine y={0} stroke="rgba(255,255,255,0.22)" strokeDasharray="4 4" />
+                <Tooltip
+                  content={<FinancialTooltip />}
+                  cursor={{ stroke: 'rgba(255,255,255,0.14)', strokeDasharray: '4 4' }}
+                />
+                <Line
+                  type="linear"
+                  dataKey="deudaTotal"
+                  name="Deudas"
+                  stroke="#ff2e55"
+                  strokeWidth={2.5}
+                  dot={{ r: 3, fill: '#0f1115', stroke: '#ff2e55', strokeWidth: 2 }}
+                  activeDot={{ r: 5.5, fill: '#ff2e55', stroke: '#ffd0d9', strokeWidth: 2 }}
+                  animationDuration={500}
+                />
+                <Line
+                  type="linear"
+                  dataKey="activosTotales"
+                  name="Activos"
+                  stroke="#00ff9d"
+                  strokeWidth={2.5}
+                  dot={{ r: 3, fill: '#0f1115', stroke: '#00ff9d', strokeWidth: 2 }}
+                  activeDot={{ r: 5.5, fill: '#00ff9d', stroke: '#d4ffee', strokeWidth: 2 }}
+                  animationDuration={500}
+                />
+                <Line
+                  type="linear"
+                  dataKey="netWorth"
+                  name="Patrimonio neto"
+                  stroke="#fde047"
+                  strokeWidth={3}
+                  dot={{ r: 3.5, fill: '#0f1115', stroke: '#fef9c3', strokeWidth: 2 }}
+                  activeDot={{ r: 6, fill: '#fde047', stroke: '#ffffff', strokeWidth: 2 }}
+                  animationDuration={500}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1 font-mono-num text-[11px] text-slate-400">
         <span>
           Variación patrimonio:{' '}
-          <strong className={netWorthDelta >= 0 ? 'text-[#fde047]' : 'text-[#ff4d6d]'}>
-            {formatSignedUsd(netWorthDelta)}
-          </strong>
+          {hasEnoughSeries && netWorthDelta !== null ? (
+            <strong className={netWorthDelta >= 0 ? 'text-[#fde047]' : 'text-[#ff4d6d]'}>
+              {formatSignedUsd(netWorthDelta)}
+            </strong>
+          ) : (
+            <strong className="text-slate-500">Pendiente</strong>
+          )}
         </span>
         <span>
           Patrimonio actual:{' '}
-          <strong className={latest.netWorth >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
-            {formatSignedUsd(latest.netWorth)}
-          </strong>
+          {latest ? (
+            <strong className={latest.netWorth >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+              {formatSignedUsd(latest.netWorth)}
+            </strong>
+          ) : (
+            <strong className="text-slate-500">Sin registrar</strong>
+          )}
         </span>
       </div>
     </section>

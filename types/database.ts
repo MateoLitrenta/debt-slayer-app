@@ -15,10 +15,10 @@ export interface ProfileRow {
   username: string
   current_level: number
   current_xp: number
-  net_worth: number
-  bank_balance_usd?: number
-  cash_balance_usd?: number
-  usd_ars_rate?: number
+  net_worth: number | null
+  bank_balance_usd?: number | null
+  cash_balance_usd?: number | null
+  usd_ars_rate?: number | null
 }
 
 export interface DebtRow {
@@ -46,9 +46,9 @@ export interface AssetRow {
 export interface PhysicalStatsRow {
   id: string
   user_id: string
-  weight_kg: number
-  target_weight_kg: number
-  sportclub_sessions_week: number
+  weight_kg: number | null
+  target_weight_kg: number | null
+  sportclub_sessions_week: number | null
 }
 
 export type TransactionType =

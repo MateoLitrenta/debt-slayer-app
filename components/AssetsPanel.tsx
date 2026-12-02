@@ -71,8 +71,16 @@ export default function AssetsPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-lg font-bold tracking-tight text-white">Activos</h2>
-              <span className="font-mono-num rounded-md border border-[#00ff9d]/30 bg-[#00ff9d]/10 px-2 py-0.5 text-[11px] font-bold text-[#00ff9d]">
-                {assets.length} {assets.length === 1 ? 'bien' : 'bienes'}
+              <span
+                className={`font-mono-num rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                  assets.length > 0
+                    ? 'border-[#00ff9d]/30 bg-[#00ff9d]/10 text-[#00ff9d]'
+                    : 'border-white/10 bg-white/[0.04] text-slate-400'
+                }`}
+              >
+                {assets.length > 0
+                  ? `${assets.length} ${assets.length === 1 ? 'bien' : 'bienes'}`
+                  : 'Sin registrar'}
               </span>
             </div>
             <p className="font-mono-num text-[11px] text-slate-400">
@@ -95,8 +103,12 @@ export default function AssetsPanel({
         <span className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           Total activos (USD)
         </span>
-        <span className="font-mono-num text-xl font-bold text-[#00ff9d]">
-          {formatUsd(totalAssets)}
+        <span
+          className={`font-mono-num text-xl font-bold ${
+            assets.length > 0 ? 'text-[#00ff9d]' : 'text-slate-500'
+          }`}
+        >
+          {assets.length > 0 ? formatUsd(totalAssets) : 'Sin registrar'}
         </span>
       </div>
 

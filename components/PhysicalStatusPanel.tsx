@@ -28,7 +28,7 @@ const HABIT_ICONS = {
 
 interface PhysicalStatusPanelProps {
   physical: PhysicalStatsRow
-  energyPct: number
+  energyPct: number | null
   onTriggerHabit: (habit: HabitPreset) => void
   onResetWeek: () => void
   onUpdateWeight: (currentKg: number, targetKg: number) => void
@@ -44,24 +44,39 @@ export default function PhysicalStatusPanel({
   onResetWeek,
   onUpdateWeight,
 }: PhysicalStatusPanelProps) {
+  const hasWeight =
+    physical.weight_kg !== null &&
+    physical.target_weight_kg !== null &&
+    Number(physical.weight_kg) > 0 &&
+    Number(physical.target_weight_kg) > 0
+  const hasSessions = physical.sportclub_sessions_week !== null
+  const hasEnergy = energyPct !== null
+
   const [editingWeight, setEditingWeight] = useState(false)
-  const [draftCurrent, setDraftCurrent] = useState(String(physical.weight_kg))
-  const [draftTarget, setDraftTarget] = useState(String(physical.target_weight_kg))
+  const [draftCurrent, setDraftCurrent] = useState(
+    physical.weight_kg !== null ? String(physical.weight_kg) : '',
+  )
+  const [draftTarget, setDraftTarget] = useState(
+    physical.target_weight_kg !== null ? String(physical.target_weight_kg) : '',
+  )
 
-  const startWeightRef = Math.max(Number(physical.weight_kg) + 2.6, 85.0)
-  const currentKg = Number(physical.weight_kg)
-  const targetKg = Number(physical.target_weight_kg)
-  const weightDiff = Number((currentKg - targetKg).toFixed(1))
-  const totalSpan = Math.max(0.1, Math.abs(startWeightRef - targetKg))
-  const achieved = Math.max(0, Math.min(totalSpan, Math.abs(startWeightRef - currentKg)))
-  const weightProgressPct = Math.round((achieved / totalSpan) * 100)
+  const currentKg = hasWeight ? Number(physical.weight_kg) : 0
+  const targetKg = hasWeight ? Number(physical.target_weight_kg) : 0
+  const weightDiff = hasWeight ? Number((currentKg - targetKg).toFixed(1)) : 0
+  const weightReached = hasWeight && currentKg <= targetKg
+  const weightProgressPct = hasWeight
+    ? weightReached
+      ? 100
+      : Math.max(0, Math.min(99, Math.round((targetKg / Math.max(0.1, currentKg)) * 100)))
+    : 0
 
-  const weeklyGoalReached = physical.sportclub_sessions_week >= WEEKLY_WORKOUT_GOAL
+  const sessionsCount = hasSessions ? Math.max(0, Number(physical.sportclub_sessions_week) || 0) : 0
+  const weeklyGoalReached = hasSessions && sessionsCount >= WEEKLY_WORKOUT_GOAL
   const sessionSlots = Array.from({ length: WEEKLY_WORKOUT_GOAL }, (_, idx) => idx + 1)
 
   const handleOpenEdit = () => {
-    setDraftCurrent(String(currentKg))
-    setDraftTarget(String(targetKg))
+    setDraftCurrent(physical.weight_kg !== null ? String(physical.weight_kg) : '')
+    setDraftTarget(physical.target_weight_kg !== null ? String(physical.target_weight_kg) : '')
     setEditingWeight(true)
   }
 
@@ -69,10 +84,10 @@ export default function PhysicalStatusPanel({
     e.preventDefault()
     const nextCurrent = Number(draftCurrent)
     const nextTarget = Number(draftTarget)
-    if (nextCurrent > 0 && nextTarget > 0) {
+    if (Number.isFinite(nextCurrent) && Number.isFinite(nextTarget) && nextCurrent > 0 && nextTarget > 0) {
       onUpdateWeight(nextCurrent, nextTarget)
+      setEditingWeight(false)
     }
-    setEditingWeight(false)
   }
 
   return (
@@ -116,7 +131,7 @@ export default function PhysicalStatusPanel({
                 className="font-mono-num inline-flex cursor-pointer items-center gap-1 rounded border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] text-slate-400 transition hover:border-sky-400/40 hover:text-sky-300"
               >
                 <Pencil className="h-2.5 w-2.5" />
-                Editar
+                {hasWeight ? 'Editar' : 'Registrar'}
               </button>
             )}
           </div>
@@ -131,9 +146,11 @@ export default function PhysicalStatusPanel({
                   <input
                     type="number"
                     step="0.1"
+                    min="20"
+                    placeholder="Ej: 80.0"
                     value={draftCurrent}
                     onChange={(e) => setDraftCurrent(e.target.value)}
-                    className="font-mono-num w-full rounded-lg border border-sky-400/50 bg-[#0b0e14] px-2.5 py-1 text-sm font-bold text-white outline-none"
+                    className="font-mono-num w-full rounded-lg border border-sky-400/50 bg-[#0b0e14] px-2.5 py-1 text-sm font-bold text-white placeholder:text-slate-600 outline-none"
                   />
                 </div>
                 <div>
@@ -143,9 +160,11 @@ export default function PhysicalStatusPanel({
                   <input
                     type="number"
                     step="0.1"
+                    min="20"
+                    placeholder="Ej: 75.0"
                     value={draftTarget}
                     onChange={(e) => setDraftTarget(e.target.value)}
-                    className="font-mono-num w-full rounded-lg border border-white/15 bg-[#0b0e14] px-2.5 py-1 text-sm font-bold text-white outline-none"
+                    className="font-mono-num w-full rounded-lg border border-white/15 bg-[#0b0e14] px-2.5 py-1 text-sm font-bold text-white placeholder:text-slate-600 outline-none"
                   />
                 </div>
               </div>
@@ -167,7 +186,7 @@ export default function PhysicalStatusPanel({
                 </button>
               </div>
             </form>
-          ) : (
+          ) : hasWeight ? (
             <div className="mt-2.5 space-y-2">
               <div className="flex items-baseline justify-between">
                 <span className="font-mono-num text-2xl font-bold text-white">
@@ -180,15 +199,30 @@ export default function PhysicalStatusPanel({
               <div className="h-2 w-full overflow-hidden rounded-full bg-[#090c12]">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-blue-600 via-sky-400 to-cyan-300 transition-all duration-500"
-                  style={{ width: `${Math.max(5, weightProgressPct)}%` }}
+                  style={{ width: `${weightProgressPct}%` }}
                 />
               </div>
               <div className="flex justify-between font-mono-num text-[10px] text-slate-400">
-                <span>Avance: {weightProgressPct}%</span>
+                <span>Relación meta: {weightProgressPct}%</span>
                 <span>
                   {weightDiff > 0 ? `Faltan ${weightDiff.toFixed(1)} kg` : 'Objetivo cumplido'}
                 </span>
               </div>
+            </div>
+          ) : (
+            <div className="mt-2.5 space-y-2">
+              <div className="flex items-baseline justify-between">
+                <span className="font-mono-num text-lg font-bold text-slate-400">
+                  Sin registrar
+                </span>
+                <span className="font-mono-num text-[11px] text-slate-500">
+                  Meta: Sin registrar
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[#090c12]" />
+              <p className="font-mono-num text-[10px] text-slate-500">
+                Cargá tu peso actual y objetivo cuando quieras empezar a medirlo.
+              </p>
             </div>
           )}
         </div>
@@ -200,33 +234,43 @@ export default function PhysicalStatusPanel({
               <Activity className="h-3.5 w-3.5" />
               Entrenamientos semanales
             </span>
-            <button
-              type="button"
-              onClick={onResetWeek}
-              title="Reiniciar contador semanal"
-              className="font-mono-num inline-flex cursor-pointer items-center gap-1 rounded border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] text-slate-400 transition hover:border-sky-400/40 hover:text-sky-300"
-            >
-              <RotateCcw className="h-2.5 w-2.5" />
-              Nueva sem.
-            </button>
+            {hasSessions && (
+              <button
+                type="button"
+                onClick={onResetWeek}
+                title="Reiniciar contador semanal"
+                className="font-mono-num inline-flex cursor-pointer items-center gap-1 rounded border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[10px] text-slate-400 transition hover:border-sky-400/40 hover:text-sky-300"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                Nueva sem.
+              </button>
+            )}
           </div>
 
           <div className="mt-2.5 flex items-baseline justify-between">
-            <div className="font-mono-num flex items-baseline gap-1">
-              <span className="text-2xl font-bold text-white">
-                {physical.sportclub_sessions_week}
+            {hasSessions ? (
+              <div className="font-mono-num flex items-baseline gap-1">
+                <span className="text-2xl font-bold text-white">{sessionsCount}</span>
+                <span className="text-sm text-slate-500">/ {WEEKLY_WORKOUT_GOAL}</span>
+                <span className="ml-1 text-xs text-slate-400">SportClub</span>
+              </div>
+            ) : (
+              <span className="font-mono-num text-lg font-bold text-slate-400">
+                Sin registrar
               </span>
-              <span className="text-sm text-slate-500">/ {WEEKLY_WORKOUT_GOAL}</span>
-              <span className="ml-1 text-xs text-slate-400">SportClub</span>
-            </div>
-            <span className="font-mono-num text-[10px] font-semibold text-sky-300">
-              {weeklyGoalReached ? 'Meta semanal OK' : 'En curso'}
+            )}
+            <span
+              className={`font-mono-num text-[10px] font-semibold ${
+                hasSessions ? 'text-sky-300' : 'text-slate-500'
+              }`}
+            >
+              {!hasSessions ? 'Pendiente' : weeklyGoalReached ? 'Meta semanal OK' : 'En curso'}
             </span>
           </div>
 
           <div className="mt-2.5 grid grid-cols-4 gap-1.5">
             {sessionSlots.map((slot) => {
-              const done = physical.sportclub_sessions_week >= slot
+              const done = hasSessions && sessionsCount >= slot
               return (
                 <div
                   key={slot}
@@ -250,17 +294,25 @@ export default function PhysicalStatusPanel({
               <BatteryCharging className="h-3.5 w-3.5" />
               Energía y constancia
             </span>
-            <span className="font-mono-num text-xs font-bold text-sky-300">{energyPct}%</span>
+            <span
+              className={`font-mono-num text-xs font-bold ${
+                hasEnergy ? 'text-sky-300' : 'text-slate-500'
+              }`}
+            >
+              {hasEnergy ? `${energyPct}%` : 'Sin registrar'}
+            </span>
           </div>
 
           <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-[#090c12] ring-1 ring-sky-400/15">
             <div
               className="h-full rounded-full bg-gradient-to-r from-blue-600 via-sky-400 to-cyan-300 transition-all duration-500"
-              style={{ width: `${Math.max(4, energyPct)}%` }}
+              style={{ width: `${hasEnergy ? Math.max(4, energyPct) : 0}%` }}
             />
           </div>
           <p className="mt-2.5 text-[11px] leading-snug text-slate-400">
-            Registrar hábitos suma experiencia y mejora tu salud financiera sin alterar tus saldos.
+            {hasEnergy
+              ? 'Registrar hábitos suma experiencia y mejora tu salud financiera sin alterar tus saldos.'
+              : 'Todavía no registraste hábitos ni entrenamientos. Elegí cualquier actividad abajo cuando quieras empezar.'}
           </p>
         </div>
       </div>
