@@ -11,20 +11,32 @@ import {
   getXpToNextLevel,
 } from '../lib/rpgLogic.ts'
 
-test('computeLifeMetrics mantiene exactamente la fórmula de patrimonio neto', () => {
+test('computeLifeMetrics calcula el patrimonio neto real sin doble conteo (liquidez + activos - deudas)', () => {
   const snapshot = createSyntheticSandboxSnapshot()
-  const m = computeLifeMetrics(snapshot.assets, snapshot.debts, snapshot.transactions)
+  const m = computeLifeMetrics(
+    snapshot.assets,
+    snapshot.debts,
+    snapshot.monthlyTransactions,
+    {
+      bankBalanceUsd: snapshot.profile.bank_balance_usd,
+      cashBalanceUsd: snapshot.profile.cash_balance_usd,
+    },
+    '2026-12-01T21:40:00.000-03:00',
+  )
 
+  // Liquidez: Banco 196 + Efectivo 80 = 276
   // Activos: 3200 + 1650 + 320 + 850 = 6020
-  // Ingresos: 300
   // Deudas pendientes: (3200-1100) + (5300-800) = 2100 + 4500 = 6600
-  // Gastos: 24
-  assert.equal(m.totalAssets, 6020)
-  assert.equal(m.totalIncome, 300)
-  assert.equal(m.totalDebt, 6600)
-  assert.equal(m.totalExpenses, 24)
+  // Patrimonio neto = 276 + 6020 - 6600 = -304 (sin sumar ingresos ni restar gastos dos veces)
+  assert.equal(m.totalLiquidity, 276)
   assert.equal(m.availableMoney, 276)
-  assert.equal(m.netWorth, 6020 + 300 - (6600 + 24))
+  assert.equal(m.totalAssets, 6020)
+  assert.equal(m.totalDebt, 6600)
+  assert.equal(m.netWorth, 276 + 6020 - 6600)
+  // Flujo del mes (excluye initial_balance = 350, incluye solo ingreso real = 300 y gasto real = 24)
+  assert.equal(m.monthlyIncome, 300)
+  assert.equal(m.monthlyExpenses, 24)
+  assert.equal(m.monthlyNetFlow, 276)
 })
 
 test('applyXpProgression acumula experiencia y sube de nivel correctamente', () => {

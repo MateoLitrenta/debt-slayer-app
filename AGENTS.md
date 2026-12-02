@@ -27,6 +27,7 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 │   │   ├── ChichaCharacterRig.tsx     # Rig animado de alta fidelidad por sprites pixel art alineados (6 estados + parpadeo + física)
 │   │   └── ChichaStage.tsx            # Contenedor interactivo con Framer Motion, parallax 2.5D, parpadeo, clic/toque y selector sandbox
 │   ├── AuthGatePanel.tsx              # Acceso privado con sesión persistente, logout y recuperación (detrás de NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH)
+│   ├── InitialSetupModal.tsx          # Carga/ajuste de saldos iniciales (Banco, Efectivo en USD/ARS y cotización) sin contar como ingreso
 │   ├── LifeRpgDashboard.tsx           # Contenedor principal del dashboard y sincronización con Supabase
 ├── public/
 │   └── sprites/chicha/                # Recursos originales pixel art independientes (bg-buenos-aires.webp + 7 sprites chicha-*.webp)
@@ -54,7 +55,8 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 └── docs/
     ├── ESTADO_ACTUAL.md               # Estado vivo del proyecto, auditoría y decisiones técnicas
     ├── SEGURIDAD_SUPABASE_AUTH_RLS.md # Auditoría de seguridad RLS y procedimiento de cierre con Supabase Auth
-    └── AUDITORIA_MOTOR_FINANCIERO.md  # Auditoría contable de fórmulas y diferenciación Patrimonio/Disponible/Flujo
+    ├── AUDITORIA_MOTOR_FINANCIERO.md  # Auditoría contable de fórmulas y diferenciación Patrimonio/Disponible/Flujo
+    └── PREPARACION_PRODUCCION_Y_DATOS_INICIALES.md # Guía coordinada de publicación segura y carga de datos reales
 ```
 
 ## 3. Convenciones de desarrollo

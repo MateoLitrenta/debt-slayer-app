@@ -223,7 +223,7 @@ test('Avatar CHICHA: sprites por capas existentes, escenario independiente y red
   )
 })
 
-test('Auditoría financiera: las fórmulas vigentes se mantienen intactas y deterministas en sandbox', () => {
+test('Auditoría financiera y rollback seguro: determinismo en sandbox y rollback sin políticas vulnerables', () => {
   const s1 = createSyntheticSandboxSnapshot()
   const s2 = createSyntheticSandboxSnapshot()
 
@@ -233,7 +233,25 @@ test('Auditoría financiera: las fórmulas vigentes se mantienen intactas y dete
     s2.transactions.map((t) => t.created_at),
   )
 
-  const m = computeLifeMetrics(s1.assets, s1.debts, s1.transactions)
-  assert.equal(m.netWorth, m.totalAssets + m.totalIncome - (m.totalDebt + m.totalExpenses))
-  assert.equal(m.availableMoney, m.totalIncome - m.totalExpenses)
+  const m = computeLifeMetrics(
+    s1.assets,
+    s1.debts,
+    s1.monthlyTransactions,
+    {
+      bankBalanceUsd: s1.profile.bank_balance_usd,
+      cashBalanceUsd: s1.profile.cash_balance_usd,
+    },
+    '2026-12-01T21:40:00.000-03:00',
+  )
+  assert.equal(m.netWorth, m.totalLiquidity + m.totalAssets - m.totalDebt)
+  assert.equal(m.availableMoney, m.totalLiquidity)
+
+  // Rollback NUNCA debe volver a habilitar políticas vulnerables ni permisos anon
+  const rollbackSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/proposals/001_rollback_plan.sql'),
+    'utf8',
+  )
+  assert.equal(rollbackSql.includes('chicha_personal_access'), false)
+  assert.equal(rollbackSql.toLowerCase().includes('grant all'), false)
+  assert.equal(rollbackSql.toLowerCase().includes('create policy'), false)
 })

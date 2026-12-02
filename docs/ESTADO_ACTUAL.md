@@ -1,7 +1,7 @@
 # Estado Actual — Debt Slayer / Life RPG
 
-**Última actualización**: Fase 1A.2 — Avatar Definitivo de Alta Fidelidad (sprites pixel art por capas) y Validación Aislada del Cierre de Seguridad  
-**Rama de trabajo actual**: `antigravity/debt-slayer-phase-1a`  
+**Última actualización**: Preparación de Producción — Motor Financiero MVP (Partida Doble Real) y Paquete Completo de Cierre de Seguridad  
+**Rama de trabajo actual**: `antigravity/debt-slayer-prod-ready` (sobre `antigravity/debt-slayer-phase-1a` aprobada visualmente en `77a04e85b9152260e190602ff122c6a304a16309`)  
 **Base en `main`**: `bab9144` (*Remove auth UI & add interactive Framer Motion Chicha avatar*)
 
 ---
@@ -49,20 +49,21 @@
 5. **Pruebas automatizadas focalizadas** (`tests/phase1a.test.ts`):
    - Validación de fórmulas financieras, progresión de niveles/experiencia, estados del avatar, ordenamiento de secciones y ausencia de terminología legada (`5/5` en verde).
 
-### Validaciones reales ejecutadas (Fase 1A + Fase 1A.1)
+### Validaciones reales ejecutadas (hasta Preparación de Producción)
 - `npm run lint` (`eslint .` con `eslint.config.mjs`): **0 errores, 0 advertencias**.
 - `npx tsc --noEmit`: **0 errores**.
-- `npm test` (`node --test tests/*.test.ts`): **11/11 pruebas aprobadas** (`phase1a.test.ts` + `security-and-avatar.test.ts`).
-- `npm run build`: build de producción completado sin errores (`/` prerenderizado + `First Load JS` 360 kB).
-- **Navegador real (Google Chrome headless contra build de producción en `?sandbox=1`)**:
-  - Viewports validados: `320px`, `390px`, `768px`, `1280px`, `1440px` — `0` desbordes horizontales (`scrollWidth <= innerWidth` en todos).
-  - Errores de consola y excepciones en página: `0` (corregido el mismatch de hidratación SSR/CSR en el snapshot sintético).
-  - Interacciones validadas: clic/toque sobre CHICHA (`Celebrando`), conmutación manual de los 6 estados (`idle`, `happy`, `focused`, `worried`, `celebrating`, `levelUp`), registro de cobro sintético con `0` requests a `supabase.co`.
-  - Integridad de base de producción (`vgrlkblhxpzhsgscquuo`): confirmada idéntica en modo solo lectura (`profiles: 1`, `assets: 0`, `debts: 0`, `physical_stats: 1`, `transactions: 9`).
-- **Avances de Fase 1A.1 agregados**:
-  - Auditoría de seguridad y solución completa Supabase Auth + RLS documentada en [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md), scripts SQL propuestos en [supabase/proposals/001_harden_rls_and_migrate_owner.sql](../supabase/proposals/001_harden_rls_and_migrate_owner.sql) y [supabase/proposals/001_rollback_plan.sql](../supabase/proposals/001_rollback_plan.sql), más `lib/authGuard.ts` y `components/AuthGatePanel.tsx` listos para activar tras aprobación.
-  - Auditoría del motor financiero (sin modificar fórmulas) documentada en [docs/AUDITORIA_MOTOR_FINANCIERO.md](./AUDITORIA_MOTOR_FINANCIERO.md).
-  - ESLint v9 flat config configurado (`eslint.config.mjs`) y suite ampliada a 11 tests.
+- `npm test` (`node --test tests/*.test.ts`): **17/17 pruebas aprobadas** (`phase1a.test.ts`, `security-and-avatar.test.ts` y `financial-engine-mvp.test.ts`).
+- `npm run build`: build de producción completado sin errores (`/` prerenderizado + `First Load JS` 370 kB).
+- **PostgreSQL aislado (`PGlite`)**: migraciones `001_harden_rls_and_migrate_owner.sql` + `002_financial_engine_mvp.sql` ejecutadas y validadas end-to-end (incluyendo `financial_snapshots`, `GRANT ... TO authenticated`, bloqueo total de `anon`, bloqueo de otra cuenta autenticada incluso con spoofing de `user_metadata`, y rollback sin políticas vulnerables).
+- **Navegador real (Chrome headless contra build de producción en `?sandbox=1`)**: `0` desbordes horizontales en `320`, `390`, `768`, `1280` y `1440` px; modales `Saldos iniciales` y `Pagar deuda` con partida doble verificados; `0` errores de consola/excepciones; `0` requests a `supabase.co`.
+- **Integridad de base de producción (`vgrlkblhxpzhsgscquuo`)**: confirmada 100% intacta (`profiles: 1`, `assets: 0`, `debts: 0`, `physical_stats: 1`, `transactions: 9`, todas clasificadas en [PREPARACION_PRODUCCION_Y_DATOS_INICIALES.md](./PREPARACION_PRODUCCION_Y_DATOS_INICIALES.md)).
+- **Motor financiero MVP implementado**:
+  - `Patrimonio neto = Liquidez (Banco + Efectivo) + Activos − Deudas pendientes` (cero doble conteo).
+  - Pagos de deuda descuentan Banco/Efectivo y reducen deuda (`Δ Patrimonio neto = 0`).
+  - Compras de activos diferencian origen (`Preexistente` vs `Desde Banco` / `Desde Efectivo`) y soportan `USD` y `ARS`.
+  - Gastos con tarjeta suman a la deuda de tarjeta sin descontar liquidez (cero duplicación).
+  - Flujo del mes calculado sobre todos los movimientos del mes calendario sin corte en 80 filas, excluyendo saldos iniciales (`initial_balance`, `debt_initial`).
+  - Gráfico `ProgressionChart` basado únicamente en snapshots reales (`financial_snapshots`) sin interpolaciones ficticias.
 
 ---
 
