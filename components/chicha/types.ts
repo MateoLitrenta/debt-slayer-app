@@ -6,6 +6,8 @@ export type ChichaState =
   | 'celebrating'
   | 'levelUp'
 
+export type ChichaSpriteKey = ChichaState | 'blink'
+
 export type ChichaOutfitId = 'street-hoodie'
 export type ChichaAccessoryId = 'smartwatch' | 'headphones' | 'neon-pin'
 export type ChichaSceneId = 'buenos-aires-night'
@@ -23,6 +25,24 @@ export interface ChichaStateDescriptor {
   caption: string
   accentHex: string
   badgeClass: string
+}
+
+/**
+ * Recursos gráficos originales de alta fidelidad separados por estado/capa.
+ * El escenario y el personaje son completamente independientes para futuras evoluciones.
+ */
+export const CHICHA_SPRITE_PATHS: Record<ChichaSpriteKey, string> = {
+  idle: '/sprites/chicha/chicha-idle.webp',
+  blink: '/sprites/chicha/chicha-blink.webp',
+  happy: '/sprites/chicha/chicha-happy.webp',
+  focused: '/sprites/chicha/chicha-focused.webp',
+  worried: '/sprites/chicha/chicha-worried.webp',
+  celebrating: '/sprites/chicha/chicha-celebrating.webp',
+  levelUp: '/sprites/chicha/chicha-levelup.webp',
+}
+
+export const CHICHA_SCENE_PATHS: Record<ChichaSceneId, string> = {
+  'buenos-aires-night': '/sprites/chicha/bg-buenos-aires.webp',
 }
 
 export const CHICHA_STATE_META: Record<ChichaState, ChichaStateDescriptor> = {

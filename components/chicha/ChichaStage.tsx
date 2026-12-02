@@ -40,7 +40,7 @@ interface ChichaStageProps {
 
 /**
  * Escenario interactivo completo de CHICHA:
- * Combina escenario porteño independiente + rig pixel art por capas + física Framer Motion.
+ * Combina escenario porteño independiente + rig pixel art de alta fidelidad por sprites + física Framer Motion.
  * Respeta prefers-reduced-motion y funciona en escritorio, tablet y móvil.
  */
 export default function ChichaStage({
@@ -62,13 +62,15 @@ export default function ChichaStage({
   const displayedState: ChichaState = previewOverride ?? tapState ?? activeState
   const meta = CHICHA_STATE_META[displayedState]
 
-  // Parallax sutil solo en escritorio y si no hay prefers-reduced-motion
+  // Parallax 2.5D sutil solo en escritorio y si no hay prefers-reduced-motion
   const mouseX = useMotionValue(0)
   const mouseY = useMotionValue(0)
   const smoothX = useSpring(mouseX, { stiffness: 120, damping: 20 })
   const smoothY = useSpring(mouseY, { stiffness: 120, damping: 20 })
   const charShiftX = useTransform(smoothX, [-1, 1], [-8, 8])
-  const charShiftY = useTransform(smoothY, [-1, 1], [-4, 4])
+  const charShiftY = useTransform(smoothY, [-1, 1], [-3, 3])
+  const sceneShiftX = useTransform(smoothX, [-1, 1], [6, -6])
+  const sceneShiftY = useTransform(smoothY, [-1, 1], [3, -3])
 
   // Parpadeo natural automático
   useEffect(() => {
@@ -77,13 +79,13 @@ export default function ChichaStage({
     let blinkCloseId: ReturnType<typeof setTimeout>
 
     const scheduleBlink = () => {
-      const waitMs = 3100 + Math.random() * 2400
+      const waitMs = 3000 + Math.random() * 2300
       timeoutId = setTimeout(() => {
         setIsBlinking(true)
         blinkCloseId = setTimeout(() => {
           setIsBlinking(false)
           scheduleBlink()
-        }, 145)
+        }, 150)
       }, waitMs)
     }
 
@@ -105,12 +107,12 @@ export default function ChichaStage({
       })
     } else if (eventFeedback.kind === 'levelUp') {
       bodyControls.start({
-        y: [0, -18, 0, -10, 0],
+        y: [0, -16, 0, -9, 0],
         transition: { duration: 0.72, ease: [0.22, 1, 0.36, 1] },
       })
     } else {
       bodyControls.start({
-        y: [0, -12, 0],
+        y: [0, -11, 0],
         transition: { duration: 0.5, ease: [0.22, 1, 0.36, 1] },
       })
     }
@@ -146,25 +148,30 @@ export default function ChichaStage({
 
     setTimeout(() => {
       setTapState(null)
-    }, 1450)
+    }, 1500)
     setTimeout(() => {
       setTapBubble((curr) => (curr?.id === id ? null : curr))
-    }, 2200)
+    }, 2300)
   }
 
   return (
     <div className="space-y-3">
-      {/* Escenario Buenos Aires Nocturno + CHICHA interactivo */}
+      {/* Escenario Buenos Aires Nocturno + CHICHA protagonista interactivo */}
       <div
         ref={containerRef}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
-        className="relative flex min-h-[300px] w-full flex-col items-center justify-end overflow-hidden rounded-2xl border border-white/[0.08] bg-[#080912] px-4 pb-4 pt-12 sm:min-h-[350px]"
+        className="relative flex min-h-[360px] w-full flex-col items-center justify-end overflow-hidden rounded-2xl border border-white/[0.08] bg-[#080912] px-3 pb-3.5 pt-10 sm:min-h-[430px] sm:px-4"
       >
-        {/* Escenario independiente */}
-        <BuenosAiresScene state={displayedState} reducedMotion={reducedMotion} />
+        {/* Escenario porteño independiente */}
+        <BuenosAiresScene
+          state={displayedState}
+          reducedMotion={reducedMotion}
+          parallaxX={sceneShiftX}
+          parallaxY={sceneShiftY}
+        />
 
-        {/* Feedback flotante dinámico (React overlay, fuera del SVG) */}
+        {/* Feedback flotante dinámico (React overlay, fuera de los recursos gráficos) */}
         <AnimatePresence>
           {eventFeedback && (
             <motion.div
@@ -195,15 +202,15 @@ export default function ChichaStage({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.2 }}
-              className="pointer-events-none absolute top-3.5 z-20 flex items-center gap-1.5 rounded-full border border-[#00e5ff]/55 bg-[#0c1622]/92 px-3.5 py-1 text-[11px] font-medium text-sky-200 shadow-lg backdrop-blur-md"
+              className="pointer-events-none absolute top-3.5 z-20 flex max-w-[92%] items-center gap-1.5 rounded-full border border-[#00e5ff]/55 bg-[#0c1622]/92 px-3.5 py-1 text-[11px] font-medium text-sky-200 shadow-lg backdrop-blur-md"
             >
               <Sparkles className="h-3 w-3 shrink-0 text-[#00e5ff]" />
-              <span>{tapBubble.text}</span>
+              <span className="truncate">{tapBubble.text}</span>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Personaje CHICHA interactivo */}
+        {/* Personaje CHICHA interactivo (protagonista visual) */}
         <motion.div
           style={reducedMotion ? undefined : { x: charShiftX, y: charShiftY }}
           className="relative z-10"
@@ -213,9 +220,9 @@ export default function ChichaStage({
             onClick={handleInteract}
             animate={bodyControls}
             whileHover={reducedMotion ? undefined : { y: -3 }}
-            whileTap={reducedMotion ? undefined : { scale: 0.97 }}
+            whileTap={reducedMotion ? undefined : { scale: 0.975 }}
             aria-label={`Interactuar con CHICHA (estado actual: ${meta.label})`}
-            className="group relative block h-[225px] w-[150px] cursor-pointer bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[#00e5ff] sm:h-[264px] sm:w-[176px]"
+            className="group relative block h-[292px] w-[134px] cursor-pointer bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[#00e5ff] sm:h-[348px] sm:w-[160px]"
           >
             <ChichaCharacterRig
               state={displayedState}
@@ -226,7 +233,7 @@ export default function ChichaStage({
         </motion.div>
 
         {/* Indicador discreto de interacción */}
-        <div className="relative z-10 mt-1 flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-2xl border border-white/[0.08] bg-black/55 px-3 py-1 text-center font-mono-num text-[10px] text-slate-300 backdrop-blur-sm">
+        <div className="relative z-10 mt-1.5 flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-2xl border border-white/[0.1] bg-black/68 px-3 py-1 text-center font-mono-num text-[10px] text-slate-200 backdrop-blur-sm">
           <span className="inline-flex items-center gap-1.5">
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -234,8 +241,8 @@ export default function ChichaStage({
             />
             <span>Estado: {meta.label}</span>
           </span>
-          <span className="hidden text-slate-600 sm:inline">·</span>
-          <span className="text-slate-400">Tocá a CHICHA para interactuar</span>
+          <span className="hidden text-slate-500 sm:inline">·</span>
+          <span className="text-slate-300">Tocá a CHICHA para interactuar</span>
         </div>
       </div>
 
