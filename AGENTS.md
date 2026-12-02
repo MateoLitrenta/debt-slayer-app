@@ -22,11 +22,14 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 │   └── page.tsx                       # Punto de entrada -> <LifeRpgDashboard />
 ├── components/
 │   ├── chicha/                        # Sistema modular del personaje CHICHA y escenario
-│   │   ├── types.ts                   # Estados (idle, happy, focused, worried, celebrating, levelUp) y contratos de capas
-│   │   ├── BuenosAiresScene.tsx       # Escenario nocturno porteño cyberpunk (skyline, neones, lluvia, reflejos)
-│   │   ├── ChichaCharacterRig.tsx     # Personaje pixel art SVG por capas (cabeza, ojos/expresiones, torso, brazos, piernas, accesorios)
-│   │   └── ChichaStage.tsx            # Contenedor interactivo con Framer Motion, parpadeo, click/tap y selector de estados en sandbox
+│   │   ├── types.ts                   # Estados (idle, happy, focused, worried, celebrating, levelUp) y contratos de sprites/escenas
+│   │   ├── BuenosAiresScene.tsx       # Escenario nocturno porteño independiente (fondo pixel art, neones reactivos, lluvia y reflejos)
+│   │   ├── ChichaCharacterRig.tsx     # Rig animado de alta fidelidad por sprites pixel art alineados (6 estados + parpadeo + física)
+│   │   └── ChichaStage.tsx            # Contenedor interactivo con Framer Motion, parallax 2.5D, parpadeo, clic/toque y selector sandbox
+│   ├── AuthGatePanel.tsx              # Acceso privado con sesión persistente, logout y recuperación (detrás de NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH)
 │   ├── LifeRpgDashboard.tsx           # Contenedor principal del dashboard y sincronización con Supabase
+├── public/
+│   └── sprites/chicha/                # Recursos originales pixel art independientes (bg-buenos-aires.webp + 7 sprites chicha-*.webp)
 │   ├── TopBar.tsx                     # Barra superior con indicadores financieros y accesos rápidos
 │   ├── HeroSection.tsx                # Sección principal: CHICHA, progresión (Nivel/Experiencia/Salud financiera) y Patrimonio neto
 │   ├── CashFlowDeck.tsx               # Flujo de dinero: Ingresos mensuales (fijos y emprendimientos) + Gastos cotidianos

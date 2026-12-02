@@ -66,3 +66,25 @@ netWorth       = (totalAssets + totalIncome) - (totalDebt + totalExpenses)
    - **Pago de deuda desde caja**: `cash_balance -= monto` y `debts.paid_amount += monto` (Patrimonio neto invariable `Δ = 0`, Dinero disponible baja `-monto`).
    - **Compra de activo desde caja** (opcional): `cash_balance -= monto` y `assets += monto` (Patrimonio neto invariable `Δ = 0`).
 3. Calcular **Flujo de dinero** exclusivamente sobre el mes calendario actual con una consulta agregada sin corte en 80 filas.
+
+---
+
+## 4. Especificación del futuro motor financiero (Fase 2 — sin cambios aplicados todavía)
+
+Esta especificación resuelve los 6 problemas aprobados para la siguiente fase manteniendo la estabilidad del esquema actual:
+
+1. **Eliminación de la doble contabilización del patrimonio**:
+   - Fórmula nueva: `Patrimonio neto = Liquidez (cash_balance) + Activos no líquidos (assets) − Deudas pendientes (debts)`.
+   - Se deja de sumar `totalIncome` y restar `totalExpenses` al stock del patrimonio.
+2. **Pagos de deuda con descuento real de liquidez**:
+   - Modal `PayDebtModal` ofrecerá origen de fondos (`Desde dinero disponible` por defecto / `Ajuste externo sin caja`).
+   - Cuando el pago sale de liquidez: `cash_balance -= importe` y `debts.paid_amount += importe` en una operación atómica (`RPC` o transacción).
+3. **Compras de activos con descuento real de efectivo**:
+   - Al cargar un nuevo activo, se indicará si fue `Comprado con dinero disponible` (descuenta `cash_balance`, `Δ Patrimonio = 0`) o `Bien preexistente / recibido` (no descuenta caja, aumenta patrimonio).
+4. **Consumos con tarjeta sin doble contabilización**:
+   - `Gastos cotidianos` distinguirá el medio de pago: `Efectivo / Débito` (descuenta `cash_balance`, registra `ant_expense`) vs. `Tarjeta / Crédito` (incrementa la deuda seleccionada, NO descuenta caja).
+5. **Eliminación del corte artificial en 80 movimientos**:
+   - El historial visual (`MovementLog`) seguirá paginado para agilidad de UI, pero **Flujo de dinero mensual** (`Ingresos del mes`, `Gastos del mes`, `Ahorro neto del mes`) se calculará en base de datos mediante una vista o función agregada `SUM(...)` filtrada por mes calendario actual (`date_trunc('month', now())`), sin límite de 80 filas.
+6. **Gráfico histórico con snapshots reales (sin interpolación artificial)**:
+   - Se incorporará una tabla `public.financial_snapshots (id, user_id, snapshot_date, total_assets, cash_balance, total_debt, net_worth, created_at)` protegida con las mismas políticas RLS de propietario.
+   - Cada evento financiero actualizará el snapshot diario (`UPSERT` por `user_id, snapshot_date`), permitiendo que `ProgressionChart` grafique evolución real día a día / mes a mes en lugar de factores fijos (`1.28`, `0.80`).

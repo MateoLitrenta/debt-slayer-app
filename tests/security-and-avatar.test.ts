@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
-import { CHICHA_ALL_STATES, CHICHA_STATE_META } from '../components/chicha/types.ts'
+import {
+  CHICHA_ALL_STATES,
+  CHICHA_SCENE_PATHS,
+  CHICHA_SPRITE_PATHS,
+  CHICHA_STATE_META,
+} from '../components/chicha/types.ts'
 import {
   canPersistFinancialChange,
   validateOwnerSession,
@@ -148,9 +153,26 @@ test('Propuesta SQL de seguridad elimina políticas vulnerables y aplica RLS est
   assert.equal(sql.includes('user_metadata'), false, 'Nunca usar user_metadata en decisiones RLS')
   assert.ok(sql.includes('WITH CHECK'), 'Las políticas UPDATE/INSERT deben incluir WITH CHECK')
   assert.ok(sql.includes('RAISE EXCEPTION'), 'Debe bloquear ejecución accidental con UUID placeholder')
+  // Verificación de contención de emergencia y AuthGatePanel (sesión, logout y recuperación)
+  const containmentSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/proposals/000_emergency_containment.sql'),
+    'utf8',
+  )
+  for (const pol of vulnerablePolicies) {
+    assert.ok(containmentSql.includes(`DROP POLICY IF EXISTS ${pol}`))
+  }
+  assert.ok(containmentSql.includes('REVOKE ALL ON public.profiles'))
+
+  const authGateCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/AuthGatePanel.tsx'),
+    'utf8',
+  )
+  assert.ok(authGateCode.includes('signInWithPassword'))
+  assert.ok(authGateCode.includes('signOut'))
+  assert.ok(authGateCode.includes('resetPasswordForEmail'))
 })
 
-test('Avatar CHICHA: capas separadas, sin textos incrustados en SVG y soporte de reduced-motion', () => {
+test('Avatar CHICHA: sprites por capas existentes, escenario independiente y reduced-motion', () => {
   const rigCode = fs.readFileSync(
     path.resolve(process.cwd(), 'components/chicha/ChichaCharacterRig.tsx'),
     'utf8',
@@ -164,9 +186,19 @@ test('Avatar CHICHA: capas separadas, sin textos incrustados en SVG y soporte de
     'utf8',
   )
 
-  // Sin <text> ni importes/barras incrustados en los recursos SVG
-  assert.equal(rigCode.includes('<text'), false, 'ChichaCharacterRig no debe incrustar <text> en SVG')
-  assert.equal(sceneCode.includes('<text'), false, 'BuenosAiresScene no debe incrustar <text> en SVG')
+  // Todos los sprites de los 6 estados + parpadeo y el escenario existen en public/
+  for (const [key, relPath] of Object.entries(CHICHA_SPRITE_PATHS)) {
+    const absPath = path.resolve(process.cwd(), 'public', relPath.replace(/^\//, ''))
+    assert.ok(fs.existsSync(absPath), `Falta el sprite de CHICHA para "${key}": ${relPath}`)
+  }
+  for (const [key, relPath] of Object.entries(CHICHA_SCENE_PATHS)) {
+    const absPath = path.resolve(process.cwd(), 'public', relPath.replace(/^\//, ''))
+    assert.ok(fs.existsSync(absPath), `Falta el fondo de escenario "${key}": ${relPath}`)
+  }
+
+  // Sin <text> ni importes/barras incrustados en los recursos gráficos
+  assert.equal(rigCode.includes('<text'), false, 'ChichaCharacterRig no debe incrustar <text>')
+  assert.equal(sceneCode.includes('<text'), false, 'BuenosAiresScene no debe incrustar <text>')
 
   // Separación de capas y accesibilidad de movimiento
   assert.ok(rigCode.includes('isBlinking'))

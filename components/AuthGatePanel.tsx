@@ -20,10 +20,12 @@ export default function AuthGatePanel({ reason, onSignedIn }: AuthGatePanelProps
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [recoveryInfo, setRecoveryInfo] = useState<string | null>(null)
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMsg(null)
+    setRecoveryInfo(null)
     const client = getSupabaseClient()
     if (!client) {
       setErrorMsg('Supabase no está configurado en este entorno.')
@@ -42,6 +44,38 @@ export default function AuthGatePanel({ reason, onSignedIn }: AuthGatePanelProps
       onSignedIn()
     } catch {
       setErrorMsg('No se pudo conectar con el servicio de autenticación.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handlePasswordRecovery = async () => {
+    setErrorMsg(null)
+    setRecoveryInfo(null)
+    const cleanEmail = email.trim()
+    if (!cleanEmail) {
+      setErrorMsg('Ingresá tu correo electrónico para enviarte el enlace de recuperación.')
+      return
+    }
+    const client = getSupabaseClient()
+    if (!client) {
+      setErrorMsg('Supabase no está configurado en este entorno.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/` : undefined
+      const { error } = await client.auth.resetPasswordForEmail(cleanEmail, { redirectTo })
+      if (error) {
+        setErrorMsg('No se pudo enviar el correo de recuperación en este momento.')
+        return
+      }
+      setRecoveryInfo(
+        'Si el correo pertenece al propietario, recibirás un enlace de recuperación de acceso.',
+      )
+    } catch {
+      setErrorMsg('Error de conexión al solicitar recuperación de acceso.')
     } finally {
       setSubmitting(false)
     }
@@ -132,6 +166,12 @@ export default function AuthGatePanel({ reason, onSignedIn }: AuthGatePanelProps
               </div>
             )}
 
+            {recoveryInfo && (
+              <div className="rounded-xl border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-3 py-2 text-xs text-sky-200">
+                {recoveryInfo}
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
@@ -139,6 +179,15 @@ export default function AuthGatePanel({ reason, onSignedIn }: AuthGatePanelProps
             >
               <LogIn className="h-4 w-4" />
               <span>{submitting ? 'Verificando sesión...' : 'Ingresar (sesión persistente)'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handlePasswordRecovery}
+              className="font-mono-num w-full cursor-pointer py-1 text-center text-[11px] text-slate-400 transition hover:text-[#00e5ff] disabled:opacity-50"
+            >
+              ¿Necesitás recuperar acceso? Enviar enlace de restablecimiento
             </button>
           </form>
         )}

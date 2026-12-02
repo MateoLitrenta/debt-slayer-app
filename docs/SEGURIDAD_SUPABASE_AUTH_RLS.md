@@ -45,39 +45,65 @@ La solución cumple los 7 requisitos obligatorios:
 
 ---
 
-## 3. Procedimiento paso a paso para ejecutar tras aprobación explícita
+## 3. Validación ejecutada en base de datos PostgreSQL aislada (Fase 1A.2)
+
+Antes de solicitar autorización para tocar producción, la migración exacta [001_harden_rls_and_migrate_owner.sql](../supabase/proposals/001_harden_rls_and_migrate_owner.sql) fue ejecutada y verificada en una instancia **PostgreSQL aislada en memoria (`PGlite`)** replicando fielmente el esquema real (`profiles`, `assets`, `debts`, `physical_stats`, `transactions`), las políticas legadas (`*_chicha_personal_access` y `*_own`), los roles `anon` / `authenticated` y `auth.uid()` / `auth.jwt()`:
+
+| Caso validado en PostgreSQL aislado | Resultado |
+| :--- | :--- |
+| Reproducción previa de la vulnerabilidad (`anon` lee `transactions` bajo `*_chicha_personal_access`) | Confirmado (`9` filas expuestas) |
+| Guardia contra ejecución accidental con UUID placeholder (`00000000-...`) | Bloqueado con `RAISE EXCEPTION` + `ROLLBACK` |
+| Conservación íntegra de registros y relaciones FK (`profiles`, `assets`, `debts`, `physical_stats`, `transactions`) | `100%` migrados al `OWNER_UID`, `0` filas remanentes en `11111111-...` |
+| Eliminación de las 5 políticas vulnerables `*_chicha_personal_access` | `0` políticas vulnerables restantes en `pg_policies` |
+| Protección `ON DELETE RESTRICT` en `profiles.id -> auth.users(id)` | Borrado accidental de `auth.users` bloqueado por FK |
+| Rechazo de `anon` (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) en las 5 tablas | `20/20` operaciones rechazadas (`permission denied`) |
+| Rechazo de otra cuenta `authenticated` (incluyendo intento de spoofing en `user_metadata.debt_slayer_owner = true`) | `0` filas leídas/modificadas/borradas y `5/5` `INSERT` bloqueados por RLS |
+| Acceso exclusivo del propietario (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) + `WITH CHECK` anti-reasignación de `user_id` | CRUD propietario OK; reasignación de `user_id` bloqueada por RLS |
+
+---
+
+## 4. Medida de contención inmediata (ante incidente previo a la migración)
+
+Si se necesitara cortar el acceso público de inmediato (en segundos) antes de finalizar el alta en Supabase Auth o el despliegue de Vercel, ejecutar únicamente [supabase/proposals/000_emergency_containment.sql](../supabase/proposals/000_emergency_containment.sql) en Supabase SQL Editor:
+- Elimina al instante las 5 políticas `*_chicha_personal_access`.
+- Revoca los permisos de tabla del rol `anon`.
+- No borra ni altera ningún dato; la app quedará protegida hasta completar la migración `001` y activar `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`.
+
+---
+
+## 5. Procedimiento exacto de publicación segura (coordinación Vercel + Supabase)
 
 > [!IMPORTANT]
-> Ninguno de los pasos siguientes fue ejecutado en producción. Se presentan listos para revisión y aprobación del propietario.
+> Ninguno de los pasos siguientes fue ejecutado en producción ni se crearon usuarios reales. Requieren aprobación explícita del propietario.
 
-### Fase A — Preparación en Supabase Dashboard (sin impacto en el servicio actual)
-1. **Respaldo previo**: Descargar/verificar backup o snapshot manual de las 5 tablas (`profiles`, `assets`, `debts`, `physical_stats`, `transactions`) en Supabase Dashboard.
-2. **Crear la cuenta del propietario** en **Authentication → Users → Add user** (email privado del propietario + contraseña fuerte; marcar *Auto Confirm User*). Copiar el `UUID` generado (`<OWNER_AUTH_UID>`).
-3. **Deshabilitar registros públicos**: En **Authentication → Providers → Email / Auth Settings**, desactivar *Allow new users to sign up* y *Allow anonymous sign-ins*.
-4. **Etiquetar el claim seguro `app_metadata`** (solo desde SQL Editor / servidor, nunca modificable desde el cliente):
-   ```sql
-   UPDATE auth.users
-   SET raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"debt_slayer_owner": true}'::jsonb
-   WHERE id = '<OWNER_AUTH_UID>'::uuid;
-   ```
+### Paso 1 — Respaldo previo verificable (ventana segura)
+1. En Supabase Dashboard (`vgrlkblhxpzhsgscquuo`) → **Database → Backups**, confirmar punto de restauración reciente y exportar copia de seguridad lógica de `profiles`, `assets`, `debts`, `physical_stats`, `transactions`.
+2. Registrar conteos actuales de referencia (`1, 0, 0, 1, 9`).
 
-### Fase B — Aplicación de la migración atómica de cierre
-1. Revisar [supabase/proposals/001_harden_rls_and_migrate_owner.sql](../supabase/proposals/001_harden_rls_and_migrate_owner.sql) y reemplazar el marcador `<OWNER_AUTH_UID>` por el UUID real creado en Fase A.
-2. Ejecutar la migración (todo corre dentro de una única transacción `BEGIN ... COMMIT` con verificación de conteos; ante cualquier anomalía hace `ROLLBACK` automático).
-3. En Vercel (solo para Producción, tras aprobar el PR), activar la variable `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true` y desplegar la rama aprobada.
+### Paso 2 — Preparar la cuenta única del propietario en Supabase Auth (sin impacto aún)
+1. En **Authentication → Users → Add user**, crear la cuenta privada del propietario con contraseña robusta y *Auto Confirm User* activado. Copiar el `<OWNER_AUTH_UID>`.
+2. En **Authentication → Providers → Email / Auth Settings**:
+   - Desactivar **Allow new users to sign up**.
+   - Desactivar **Allow anonymous sign-ins**.
+   - Verificar que **Site URL** apunte a `https://debt-slayer-app.vercel.app` y que **Redirect URLs** incluya `https://debt-slayer-app.vercel.app/**` (necesario para recuperación de acceso).
+   - Mantener renovación automática de refresh tokens activada para sesión persistente prolongada.
 
-### Fase C — Verificación posterior al cierre (checklist obligatorio)
+### Paso 3 — Coordinación de despliegue (orden exacto sin lockout ni brecha)
+1. **Primero desplegar el código aprobado en Vercel** (aún con `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=false` si se desea validar el bundle, o directamente con `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true` en el entorno **Production** de Vercel — **NO** en Preview, ya que Preview permanece aislada con datos sintéticos).
+2. **Inmediatamente después** (ventana < 1 minuto), reemplazar `00000000-0000-0000-0000-000000000000` por `<OWNER_AUTH_UID>` en [001_harden_rls_and_migrate_owner.sql](../supabase/proposals/001_harden_rls_and_migrate_owner.sql) y ejecutarlo en Supabase SQL Editor (transacción única atómica `BEGIN ... COMMIT`).
+3. Confirmar en el entorno **Production** de Vercel que `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true` está activo y promover/redeploy si se cambió después del paso 1.
+
+### Paso 4 — Verificación posterior al cierre (checklist obligatorio)
 1. **Prueba no autenticada (`anon`)**:
-   - `curl "$SUPABASE_URL/rest/v1/profiles?select=*" -H "apikey: $ANON_KEY"` → debe devolver `401`/`403` o `[]` vacío sin datos, y `POST/PATCH/DELETE` debe fallar con permiso denegado (`42501`).
-2. **Prueba con cuenta no propietaria (en entorno de pruebas)**:
-   - Un JWT válido de otro usuario sin `app_metadata.debt_slayer_owner = true` debe obtener `0` filas en `SELECT` y error RLS en `INSERT`/`UPDATE`/`DELETE`.
-3. **Prueba con la cuenta del propietario**:
-   - Iniciar sesión una vez en Debt Slayer → carga `profiles`, `assets`, `debts`, `physical_stats` y `transactions` existentes con los mismos conteos previos.
-   - Recargar navegador / cerrar y abrir pestaña → sesión persistente activa sin pedir credenciales nuevamente.
-4. **Supabase Advisors**:
-   - Ejecutar `get_advisors(security)` y `get_advisors(performance)` → confirmar **0** hallazgos críticos de seguridad y **0** avisos `multiple_permissive_policies`.
+   - `curl "$SUPABASE_URL/rest/v1/profiles?select=*" -H "apikey: $ANON_KEY"` → debe fallar con `401`/`403` (`permission denied`) y nunca devolver filas.
+2. **Prueba con la cuenta del propietario**:
+   - Ingresar una sola vez en `https://debt-slayer-app.vercel.app` → verifica que carguen todos los registros migrados con los mismos conteos previos.
+   - **Persistencia y renovación**: recargar la pestaña y reabrir el navegador → debe entrar directo sin pedir contraseña (`persistSession: true`, `autoRefreshToken: true`).
+   - **Cierre de sesión**: probar el botón "Cerrar sesión" → vuelve inmediatamente a la pantalla privada `AuthGatePanel` y limpia el estado en memoria.
+   - **Recuperación de acceso**: desde `AuthGatePanel`, la opción *"Recuperar contraseña"* envía un enlace seguro vía `supabase.auth.resetPasswordForEmail()` únicamente al email registrado del propietario.
+3. **Supabase Advisors**:
+   - Ejecutar `get_advisors(security)` y `get_advisors(performance)` → confirmar **0** hallazgos críticos de seguridad y **0** advertencias `multiple_permissive_policies`.
 
-### Fase D — Procedimiento de recuperación / Rollback
-En caso de contingencia inesperada durante la ventana de cambio:
-- Si falló dentro de la migración SQL, Postgres revierte automáticamente la transacción completa.
-- Si falló después de aplicar la migración, el propietario puede ejecutar [supabase/proposals/001_rollback_plan.sql](../supabase/proposals/001_rollback_plan.sql) (sin reabrir acceso público `anon` de forma permanente; solo para restaurar conectividad controlada o revertir la reasignación de UUID desde el respaldo).
+### Paso 5 — Procedimiento de recuperación / Rollback
+- Si ocurre cualquier error durante la ejecución SQL, PostgreSQL revierte la transacción automáticamente (`ROLLBACK`) sin modificar datos.
+- Si el propietario no pudiera acceder tras migrar por falta de claim refrescado, usar [001_rollback_plan.sql](../supabase/proposals/001_rollback_plan.sql) (re-aplicar `raw_app_meta_data` + `signOut`/`signIn`) o restaurar desde el respaldo del Paso 1. **Nunca reabrir políticas públicas `anon`.**

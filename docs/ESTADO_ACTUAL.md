@@ -1,6 +1,6 @@
 # Estado Actual — Debt Slayer / Life RPG
 
-**Última actualización**: Fase 1A.1 — Auditoría de Seguridad, Motor Financiero y Estabilización (pendiente caricatura adjunta para revisión visual de CHICHA)  
+**Última actualización**: Fase 1A.2 — Avatar Definitivo de Alta Fidelidad (sprites pixel art por capas) y Validación Aislada del Cierre de Seguridad  
 **Rama de trabajo actual**: `antigravity/debt-slayer-phase-1a`  
 **Base en `main`**: `bab9144` (*Remove auth UI & add interactive Framer Motion Chicha avatar*)
 
@@ -33,13 +33,13 @@
 
 ---
 
-## 2. Funcionalidades implementadas (hasta Fase 1A)
+## 2. Funcionalidades implementadas (hasta Fase 1A.2)
 
-1. **Avatar interactivo CHICHA en pixel art cyberpunk por capas** (`components/chicha/`):
-   - Escenario nocturno de Buenos Aires independiente (`BuenosAiresScene.tsx`): skyline con Obelisco, edificios porteños oscuros, neones azules/violetas/magenta, lluvia animada y reflejos en asfalto mojado.
-   - Rig anatómico por capas en SVG `crispEdges` (`ChichaCharacterRig.tsx`): cabeza, peinado oscuro, barba y bigote, ojos con parpadeo y 6 expresiones, buzo negro con capucha, pantalones cargo oscuros, zapatillas urbanas y slot de accesorios.
-   - Estados soportados: `idle`, `happy`, `focused`, `worried`, `celebrating`, `levelUp`.
-   - Animaciones con Framer Motion respetando `prefers-reduced-motion`: respiración natural, parpadeo, micro-movimientos de cabeza y cuerpo, reacción al clic/toque, celebración y transiciones fluidas.
+1. **Avatar definitivo CHICHA de alta fidelidad + escenario porteño independiente** (`components/chicha/` + `public/sprites/chicha/`):
+   - Reemplazado el rig SVG de 64×96 por una **arquitectura de sprites pixel art originales de alta resolución alineados al píxel** (`291×640` WebP lossless transparentes con fidelidad fiel a la caricatura de referencia: rostro, peinado ondulado, bigote y barba, buzo negro con capucha, cargo oscuros, zapatillas oliva/beige y rim-light magenta/cian).
+   - **7 sprites precargados (0 ms de cambio)**: `idle`, `blink`, `happy`, `focused`, `worried`, `celebrating`, `levelUp`.
+   - **Escenario independiente (`bg-buenos-aires.webp` + capas vivas en `BuenosAiresScene.tsx`)**: callejón urbano nocturno de Buenos Aires con ladrillos, unidad de aire, reja, cartel neón cian `BUENOS AIRES`, puertas grafiteadas, asfalto mojado con charcos magenta/cian, cables, silueta del Obelisco en la niebla, lluvia animada y reflejos reactivos al estado — sin HUD ni textos financieros estáticos incrustados.
+   - **Animaciones e interacciones**: respiración anclada a los pies, parpadeo automático real (`chicha-blink`), parallax 2.5D en escritorio, clic/toque con rebote y burbuja dinámica, partículas pixeladas en `celebrating`/`levelUp` y soporte completo de `prefers-reduced-motion`.
 2. **Terminología financiera real en español de Argentina**:
    - Reemplazo integral de jerga gamer (*Jefe/Boss* → *Deuda*, *Atacar* → *Pagar deuda*, *Loot* → *Activos*, *Battle Log* → *Historial de movimientos*, *Cash Flow* → *Flujo de dinero*, *Net Worth* → *Patrimonio neto*, *HP* → *Salud financiera*, *XP* → *Experiencia*, *LVL* → *Nivel*).
 3. **Reorganización del dashboard**:
@@ -76,16 +76,18 @@
 
 ## 4. Problemas conocidos y pendientes
 
-1. **Caricatura original de CHICHA pendiente de recepción (bloqueo para Fase 1A.1 puntos 1 y 2)**: El mensaje de Fase 1A.1 no incluyó ningún archivo de imagen adjunto en el payload; ni bien el propietario comparta la imagen (por chat o guardada en el repo), se realizará el rediseño de alta fidelidad (mayor resolución o sprites por capas) y la comparación visual lado a lado + video corto.
-2. **Seguridad RLS en Supabase (pendiente de aprobación para ejecutar)**: Propuesta lista en [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md) y [supabase/proposals/001_harden_rls_and_migrate_owner.sql](../supabase/proposals/001_harden_rls_and_migrate_owner.sql) sin ejecutar en producción hasta aprobación explícita.
-3. **Riesgo de doble contabilización en el motor financiero (documentado, sin modificar fórmulas todavía)**: Ver [docs/AUDITORIA_MOTOR_FINANCIERO.md](./AUDITORIA_MOTOR_FINANCIERO.md) para la separación recomendada entre Patrimonio neto (stock), Dinero disponible (liquidez) y Flujo de dinero (período).
-4. **Limpieza opcional de movimientos de seed en `transactions`**: Hay 4 filas seed mezcladas con 5 `asset_removed` en producción; requiere decisión explícita del propietario.
+1. **Seguridad RLS en Supabase (validada en PostgreSQL aislado, lista para autorización de ejecución en producción)**:
+   - Probada end-to-end en una instancia PostgreSQL aislada (`PGlite`): migración de registros intacta, `ON DELETE RESTRICT`, rechazo `20/20` a `anon`, rechazo a otra cuenta autenticada (incluso intentando spoofing de `user_metadata`), y CRUD exclusivo del propietario + `WITH CHECK`.
+   - Contención de emergencia lista en [supabase/proposals/000_emergency_containment.sql](../supabase/proposals/000_emergency_containment.sql) y procedimiento exacto de publicación coordinada (Vercel + Supabase) en [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md).
+2. **Motor financiero (especificación de Fase 2 documentada, fórmulas actuales intactas)**:
+   - Ver [docs/AUDITORIA_MOTOR_FINANCIERO.md](./AUDITORIA_MOTOR_FINANCIERO.md) para la corrección planificada de doble contabilización, caja/liquidez, corte en 80 filas y snapshots históricos reales.
+3. **Limpieza opcional de movimientos de seed en `transactions`**: Hay 4 filas seed mezcladas con 5 `asset_removed` en producción; requiere decisión explícita del propietario.
 
 ---
 
-## 5. Próximos pasos sugeridos (cierre de Fase 1A.1 / Fase 1B)
+## 5. Próximos pasos sugeridos (Fase 1B / Fase 2)
 
-1. Recibir la caricatura de referencia y actualizar CHICHA + escenario con fidelidad máxima, capturas comparativas y video corto de las 6 animaciones e interacciones.
-2. Ejecutar con aprobación explícita del propietario el procedimiento de cierre RLS con Supabase Auth + sesión persistente (`001_harden_rls_and_migrate_owner.sql`).
-3. Aprobar y aplicar el modelo contable de partida doble limpia (Patrimonio neto vs. Dinero disponible vs. Flujo mensual) y eliminar el límite de 80 filas en los totales.
-4. Agregar workflow de CI en GitHub Actions ejecutando `npm run lint`, `npx tsc --noEmit`, `npm test` y `npm run build`.
+1. Con aprobación explícita del propietario, ejecutar el procedimiento de cierre de seguridad en producción (`Supabase Auth` + `001_harden_rls_and_migrate_owner.sql` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`).
+2. Implementar el nuevo motor financiero de partida doble limpia (Patrimonio neto vs. Dinero disponible vs. Flujo mensual + tabla `financial_snapshots`).
+3. Agregar evoluciones visuales desbloqueables para CHICHA y nuevos escenarios porteños vinculados a hitos financieros reales.
+4. Agregar workflow de CI en GitHub Actions (`npm run lint`, `npx tsc --noEmit`, `npm test`, `npm run build`).
