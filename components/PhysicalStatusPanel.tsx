@@ -5,21 +5,32 @@ import {
   Activity,
   BatteryCharging,
   Check,
-  CheckCircle2,
+  ChefHat,
   Dumbbell,
+  Footprints,
   Pencil,
   RotateCcw,
   Scale,
+  Sparkles,
+  Trophy,
   X,
   Zap,
 } from 'lucide-react'
-import { WEEKLY_WORKOUT_GOAL } from '@/lib/rpgLogic'
+import { HABIT_PRESETS, WEEKLY_WORKOUT_GOAL, type HabitPreset } from '@/lib/rpgLogic'
 import type { PhysicalStatsRow } from '@/types/database'
+
+const HABIT_ICONS = {
+  dumbbell: Dumbbell,
+  football: Trophy,
+  padel: Sparkles,
+  running: Footprints,
+  cooking: ChefHat,
+}
 
 interface PhysicalStatusPanelProps {
   physical: PhysicalStatsRow
   energyPct: number
-  onCheckIn: () => void
+  onTriggerHabit: (habit: HabitPreset) => void
   onResetWeek: () => void
   onUpdateWeight: (currentKg: number, targetKg: number) => void
 }
@@ -27,7 +38,7 @@ interface PhysicalStatusPanelProps {
 export default function PhysicalStatusPanel({
   physical,
   energyPct,
-  onCheckIn,
+  onTriggerHabit,
   onResetWeek,
   onUpdateWeight,
 }: PhysicalStatusPanelProps) {
@@ -74,31 +85,20 @@ export default function PhysicalStatusPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-lg font-bold tracking-tight text-white sm:text-xl">
-                Estado Físico
+                Estado Físico &amp; Motor de Hábitos (+XP)
               </h2>
               <span className="font-mono-num rounded-md border border-sky-400/35 bg-sky-400/12 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300">
-                FUERZA Y VITALIDAD
+                FUERZA, DEPORTE Y AHORRO
               </span>
             </div>
             <p className="font-mono-num text-[11px] text-slate-400">
-              SPORTCLUB // MUSCULACIÓN · CADA CHECK-IN SUBE XP Y ENERGÍA DE CHICHA
+              SPORTCLUB · ALTO NONO · CHAMPAGNAT · RUNNING · COCINA EN CASA
             </p>
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={onCheckIn}
-          className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-sky-400/75 bg-gradient-to-r from-blue-500/25 via-sky-400/20 to-cyan-400/20 px-4 py-2.5 text-sm font-semibold text-sky-200 shadow-[0_0_22px_rgba(56,189,248,0.24)] transition hover:border-sky-300 hover:bg-sky-400/30 hover:text-white hover:shadow-[0_0_28px_rgba(56,189,248,0.42)] active:scale-[0.985]"
-        >
-          <CheckCircle2 className="h-4 w-4 text-sky-300" />
-          <span>Check-in Entrenamiento</span>
-          <span className="font-mono-num rounded bg-sky-400/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
-            +50 XP
-          </span>
-        </button>
       </div>
 
+      {/* Top 3 Physical Telemetry Cards */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* 1. Peso Actual vs Peso Objetivo */}
         <div className="neu-inset flex flex-col justify-between rounded-xl p-4 lg:col-span-4">
@@ -213,12 +213,12 @@ export default function PhysicalStatusPanel({
           )}
         </div>
 
-        {/* 2. Entrenamientos Semanales */}
+        {/* 2. Entrenamientos Semanales SportClub */}
         <div className="neu-inset flex flex-col justify-between rounded-xl p-4 lg:col-span-4">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono-num flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-300">
               <Activity className="h-3.5 w-3.5" />
-              ENTRENAMIENTOS SEMANALES
+              SPORTCLUB SEMANAL
             </span>
             <button
               type="button"
@@ -237,7 +237,7 @@ export default function PhysicalStatusPanel({
                 {physical.sportclub_sessions_week}
               </span>
               <span className="text-lg text-slate-500">/ {WEEKLY_WORKOUT_GOAL}</span>
-              <span className="ml-1 text-xs text-slate-400">SportClub</span>
+              <span className="ml-1 text-xs text-slate-400">sesiones</span>
             </div>
             <span
               className={`font-mono-num rounded-md border px-2 py-0.5 text-[10px] font-bold ${
@@ -292,8 +292,8 @@ export default function PhysicalStatusPanel({
               {energyPct}%
             </div>
             <span className="font-mono-num flex items-center gap-1 text-[11px] text-slate-400">
-              <Zap className="h-3.5 w-3.5 text-cyan-300" />
-              +50 XP por check-in
+              <Zap className="h-3.5 w-3.5 text-[#00ff9d]" />
+              5 hábitos activos
             </span>
           </div>
 
@@ -315,10 +315,65 @@ export default function PhysicalStatusPanel({
               />
             </div>
             <p className="font-mono-num text-[10px] text-slate-400">
-              Cada entrenamiento sube <strong className="text-sky-300">+10% Fuerza</strong> y{' '}
-              <strong className="text-[#00ff9d]">XP global</strong> en Supabase.
+              Registrá un hábito positivo abajo para subir <strong className="text-[#00ff9d]">XP</strong> y recuperar <strong className="text-sky-300">HP</strong>.
             </p>
           </div>
+        </div>
+      </div>
+
+      {/* 4. MOTOR DE EXPERIENCIA Y HÁBITOS (CHIPS DE 1 CLIC) */}
+      <div className="mt-5 border-t border-white/[0.06] pt-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono-num text-[11px] font-bold uppercase tracking-widest text-sky-300">
+            MOTOR DE HÁBITOS POSITIVOS (CHECK-IN 1 CLIC → SUPABASE + XP)
+          </span>
+          <span className="font-mono-num text-[10px] text-slate-400">
+            DISPARA BRILLO VERDE NEÓN EN AVATAR DE CHICHA
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+          {HABIT_PRESETS.map((habit) => {
+            const Icon = HABIT_ICONS[habit.icon]
+            const isCooking = habit.icon === 'cooking'
+            return (
+              <button
+                key={habit.id}
+                type="button"
+                onClick={() => onTriggerHabit(habit)}
+                className={`group flex cursor-pointer flex-col justify-between gap-2.5 rounded-xl border p-3.5 text-left transition active:scale-[0.985] ${
+                  isCooking
+                    ? 'border-[#00ff9d]/30 bg-[#0e1a18] hover:border-[#00ff9d]/75 hover:bg-[#112420] hover:shadow-[0_0_20px_rgba(0,255,157,0.2)]'
+                    : 'border-sky-400/30 bg-[#0e1520] hover:border-sky-300/80 hover:bg-[#121e2e] hover:shadow-[0_0_20px_rgba(56,189,248,0.24)]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                      isCooking
+                        ? 'border-[#00ff9d]/35 bg-[#00ff9d]/12 text-[#00ff9d]'
+                        : 'border-sky-400/35 bg-sky-400/12 text-sky-300'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </div>
+                  <span className="font-mono-num rounded bg-[#00ff9d]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00ff9d]">
+                    +{habit.xpReward} XP
+                  </span>
+                </div>
+
+                <div>
+                  <div className="text-xs font-bold leading-snug text-white">
+                    {habit.label}
+                  </div>
+                  <div className="font-mono-num mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                    <span>{habit.detail}</span>
+                    <span className="text-sky-300">+{habit.hpHeal} HP</span>
+                  </div>
+                </div>
+              </button>
+            )
+          })}
         </div>
       </div>
     </section>

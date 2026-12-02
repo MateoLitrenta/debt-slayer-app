@@ -3,11 +3,165 @@ import type {
   DashboardSnapshot,
   DebtRow,
   ProgressionPoint,
+  TransactionRow,
 } from '@/types/database'
 
 export const DEMO_USER_ID = '11111111-1111-1111-1111-111111111111'
 export const WEEKLY_WORKOUT_GOAL = 4
 export const EXPANSION_NET_WORTH_USD = 5000
+
+export interface IncomePreset {
+  id: string
+  category: 'fixed' | 'variable'
+  label: string
+  subtitle: string
+  defaultAmountUsd: number
+  xpReward: number
+}
+
+export const INCOME_PRESETS: IncomePreset[] = [
+  {
+    id: 'inc-stbrendans',
+    category: 'fixed',
+    label: "St. Brendan's College",
+    subtitle: 'Sueldo mensual fijo',
+    defaultAmountUsd: 1800,
+    xpReward: 120,
+  },
+  {
+    id: 'inc-msl',
+    category: 'variable',
+    label: 'MSL Factory',
+    subtitle: 'Proyectos web / automatizaciones',
+    defaultAmountUsd: 650,
+    xpReward: 100,
+  },
+  {
+    id: 'inc-taykay',
+    category: 'variable',
+    label: 'Taykay',
+    subtitle: 'Suscripciones recurrentes',
+    defaultAmountUsd: 300,
+    xpReward: 85,
+  },
+  {
+    id: 'inc-zeilo',
+    category: 'variable',
+    label: 'Zéilo',
+    subtitle: 'Ingresos emprendimiento',
+    defaultAmountUsd: 250,
+    xpReward: 75,
+  },
+]
+
+export interface AntExpensePreset {
+  id: string
+  label: string
+  detail: string
+  amountUsd: number
+  hpDamage: number
+}
+
+export const ANT_EXPENSE_PRESETS: AntExpensePreset[] = [
+  {
+    id: 'exp-burger-couple',
+    label: 'Delivery: Burger Couple',
+    detail: 'Hamburguesas dobles',
+    amountUsd: 24,
+    hpDamage: 8,
+  },
+  {
+    id: 'exp-sushi-crunch',
+    label: 'Delivery: Sushi Crunch',
+    detail: 'Combo 30 piezas',
+    amountUsd: 32,
+    hpDamage: 10,
+  },
+  {
+    id: 'exp-mi-gusto',
+    label: 'Delivery: Mi Gusto',
+    detail: 'Empanadas',
+    amountUsd: 18,
+    hpDamage: 6,
+  },
+  {
+    id: 'exp-rappi-fernet',
+    label: 'Antojo nocturno: Fernet con Coca-Cola vía Rappi',
+    detail: 'Daño nocturno Rappi',
+    amountUsd: 16,
+    hpDamage: 9,
+  },
+]
+
+export interface HabitPreset {
+  id: string
+  label: string
+  shortLabel: string
+  detail: string
+  xpReward: number
+  energyBoost: number
+  hpHeal: number
+  countsAsSportClub: boolean
+  icon: 'dumbbell' | 'football' | 'padel' | 'running' | 'cooking'
+}
+
+export const HABIT_PRESETS: HabitPreset[] = [
+  {
+    id: 'habit-sportclub',
+    label: 'Sesión de musculación en SportClub',
+    shortLabel: 'SportClub Musculación',
+    detail: '+1 sesión semanal',
+    xpReward: 60,
+    energyBoost: 10,
+    hpHeal: 5,
+    countsAsSportClub: true,
+    icon: 'dumbbell',
+  },
+  {
+    id: 'habit-altonono',
+    label: 'Partido de fútbol en Alto Nono (Pilar)',
+    shortLabel: 'Fútbol Alto Nono (Pilar)',
+    detail: 'Cardio + equipo',
+    xpReward: 75,
+    energyBoost: 12,
+    hpHeal: 6,
+    countsAsSportClub: false,
+    icon: 'football',
+  },
+  {
+    id: 'habit-champagnat',
+    label: 'Pádel / Tenis en Club Champagnat',
+    shortLabel: 'Pádel / Tenis Champagnat',
+    detail: 'Agilidad y reflejos',
+    xpReward: 65,
+    energyBoost: 10,
+    hpHeal: 6,
+    countsAsSportClub: false,
+    icon: 'padel',
+  },
+  {
+    id: 'habit-running',
+    label: 'Running (5km - 10km)',
+    shortLabel: 'Running 5km - 10km',
+    detail: 'Resistencia pura',
+    xpReward: 70,
+    energyBoost: 12,
+    hpHeal: 6,
+    countsAsSportClub: false,
+    icon: 'running',
+  },
+  {
+    id: 'habit-home-cook',
+    label: 'Comida sana / Ahorro: Cocinar pasta o asado en casa',
+    shortLabel: 'Cocinar pasta / asado en casa',
+    detail: 'Ahorro + recuperación HP',
+    xpReward: 50,
+    energyBoost: 8,
+    hpHeal: 10,
+    countsAsSportClub: false,
+    icon: 'cooking',
+  },
+]
 
 export interface LifePhaseMeta {
   id: 'survival' | 'rowing' | 'expansion'
@@ -34,7 +188,7 @@ export const LIFE_PHASES: Record<'survival' | 'rowing' | 'expansion', LifePhaseM
     clockTag: '03:42 AM // HABITACIÓN',
     headline: 'Patrimonio negativo · Resistencia nocturna',
     description:
-      'Chicha trabaja de madrugada bajo presión reduciendo intereses y acumulando liquidez. Cada golpe a una deuda o nuevo loot acerca el cruce a verde.',
+      'Chicha recorta deliverys hormiga, empuja proyectos en MSL Factory y reduce pasivos para cruzar cuanto antes a patrimonio positivo.',
     accentHex: '#ff2e55',
     avatarBg: 'from-[#ff2e55]/30 via-[#3b121d] to-[#140c10]',
     badgeClass: 'border-[#ff2e55]/45 bg-[#ff2e55]/15 text-[#ff5c7c]',
@@ -46,10 +200,10 @@ export const LIFE_PHASES: Record<'survival' | 'rowing' | 'expansion', LifePhaseM
     name: 'Modo Remando',
     shortName: 'Remando',
     thresholdLabel: 'US$ 0 – US$ 5.000',
-    clockTag: '07:30 AM // RUTINA ACTIVA',
-    headline: 'Patrimonio positivo · Entrenando y tomando el control',
+    clockTag: '07:30 AM // SPORTCLUB & BUILD',
+    headline: 'Patrimonio positivo · Entrenando y escalando cash flow',
     description:
-      'Chicha ya cruzó a patrimonio positivo. Postura firme en SportClub, deuda en retroceso y activos ganando tracción real.',
+      'Chicha cruzó a verde: entrena en SportClub y Alto Nono, suma ingresos de St. Brendan’s + MSL/Taykay/Zéilo y domina sus deudas.',
     accentHex: '#00e5ff',
     avatarBg: 'from-[#00e5ff]/30 via-[#0d2d3d] to-[#0a141c]',
     badgeClass: 'border-[#00e5ff]/45 bg-[#00e5ff]/15 text-[#00e5ff]',
@@ -61,10 +215,10 @@ export const LIFE_PHASES: Record<'survival' | 'rowing' | 'expansion', LifePhaseM
     name: 'Modo Expansión',
     shortName: 'Expansión',
     thresholdLabel: 'Net Worth ≥ US$ 5.000',
-    clockTag: '18:15 PM // LIBERTAD ACTIVA',
+    clockTag: '18:15 PM // CLUB CHAMPAGNAT & ASADO',
     headline: 'Patrimonio en expansión · Asado, pádel y mudanza',
     description:
-      'Chicha consolidó un Net Worth sólido en USD: disfruta un asado, juega al pádel y proyecta inversiones y mudanza con mente libre.',
+      'Chicha consolidó un Net Worth sólido en USD: pádel en Champagnat, asado en casa y proyectos propios escalando en libertad.',
     accentHex: '#00ff9d',
     avatarBg: 'from-[#00ff9d]/32 via-[#0d3326] to-[#091612]',
     badgeClass: 'border-[#00ff9d]/45 bg-[#00ff9d]/15 text-[#00ff9d]',
@@ -121,11 +275,37 @@ export function getDebtTier(totalAmount: number): 'RAID BOSS' | 'ELITE' | 'MINIB
   return 'MINIBOSS'
 }
 
-export function computeLifeMetrics(assets: AssetRow[], debts: DebtRow[]) {
+export function isIncomeTx(type: string): boolean {
+  return type === 'income_fixed' || type === 'income_variable' || type === 'extra_income'
+}
+
+export function isExpenseTx(type: string): boolean {
+  return type === 'ant_expense' || type === 'extra_expense'
+}
+
+/**
+ * Fórmula exacta de Net Worth:
+ * (Suma de todos los Activos + Ingresos registrados) - (Suma de las Deudas actuales + Gastos registrados)
+ */
+export function computeLifeMetrics(
+  assets: AssetRow[],
+  debts: DebtRow[],
+  transactions: TransactionRow[] = [],
+) {
   const totalAssets = assets.reduce((sum, a) => sum + (Number(a.value_amount) || 0), 0)
+  const totalIncome = transactions
+    .filter((tx) => isIncomeTx(tx.type))
+    .reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0)
+
   const totalDebt = debts.reduce((sum, d) => sum + getDebtRemaining(d), 0)
   const totalInitialDebt = debts.reduce((sum, d) => sum + (Number(d.total_amount) || 0), 0)
-  const netWorth = Math.round((totalAssets - totalDebt) * 100) / 100
+  const totalExpenses = transactions
+    .filter((tx) => isExpenseTx(tx.type))
+    .reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0)
+
+  const grossPositive = totalAssets + totalIncome
+  const grossNegative = totalDebt + totalExpenses
+  const netWorth = Math.round((grossPositive - grossNegative) * 100) / 100
 
   const debtPaidPct =
     totalInitialDebt > 0
@@ -152,8 +332,12 @@ export function computeLifeMetrics(assets: AssetRow[], debts: DebtRow[]) {
 
   return {
     totalAssets,
+    totalIncome,
     totalDebt,
+    totalExpenses,
     totalInitialDebt,
+    grossPositive,
+    grossNegative,
     netWorth,
     debtPaidPct,
     phase,
@@ -199,43 +383,46 @@ export function formatLogTime(isoString: string): string {
   }
 }
 
-export function buildBaselineProgression(totalAssets: number, totalDebt: number): ProgressionPoint[] {
-  const currentNw = totalAssets - totalDebt
+export function buildBaselineProgression(
+  grossPositive: number,
+  grossNegative: number,
+): ProgressionPoint[] {
+  const currentNw = grossPositive - grossNegative
   return [
     {
       label: 'Jul',
-      deudaTotal: Math.round(totalDebt * 1.28),
-      activosTotales: Math.round(totalAssets * 0.82),
-      netWorth: Math.round(totalAssets * 0.82 - totalDebt * 1.28),
+      deudaTotal: Math.round(grossNegative * 1.28),
+      activosTotales: Math.round(grossPositive * 0.8),
+      netWorth: Math.round(grossPositive * 0.8 - grossNegative * 1.28),
     },
     {
       label: 'Ago',
-      deudaTotal: Math.round(totalDebt * 1.2),
-      activosTotales: Math.round(totalAssets * 0.86),
-      netWorth: Math.round(totalAssets * 0.86 - totalDebt * 1.2),
+      deudaTotal: Math.round(grossNegative * 1.2),
+      activosTotales: Math.round(grossPositive * 0.85),
+      netWorth: Math.round(grossPositive * 0.85 - grossNegative * 1.2),
     },
     {
       label: 'Sep',
-      deudaTotal: Math.round(totalDebt * 1.14),
-      activosTotales: Math.round(totalAssets * 0.91),
-      netWorth: Math.round(totalAssets * 0.91 - totalDebt * 1.14),
+      deudaTotal: Math.round(grossNegative * 1.14),
+      activosTotales: Math.round(grossPositive * 0.9),
+      netWorth: Math.round(grossPositive * 0.9 - grossNegative * 1.14),
     },
     {
       label: 'Oct',
-      deudaTotal: Math.round(totalDebt * 1.09),
-      activosTotales: Math.round(totalAssets * 0.94),
-      netWorth: Math.round(totalAssets * 0.94 - totalDebt * 1.09),
+      deudaTotal: Math.round(grossNegative * 1.09),
+      activosTotales: Math.round(grossPositive * 0.94),
+      netWorth: Math.round(grossPositive * 0.94 - grossNegative * 1.09),
     },
     {
       label: 'Nov',
-      deudaTotal: Math.round(totalDebt * 1.04),
-      activosTotales: Math.round(totalAssets * 0.98),
-      netWorth: Math.round(totalAssets * 0.98 - totalDebt * 1.04),
+      deudaTotal: Math.round(grossNegative * 1.04),
+      activosTotales: Math.round(grossPositive * 0.98),
+      netWorth: Math.round(grossPositive * 0.98 - grossNegative * 1.04),
     },
     {
       label: 'Hoy',
-      deudaTotal: Math.round(totalDebt),
-      activosTotales: Math.round(totalAssets),
+      deudaTotal: Math.round(grossNegative),
+      activosTotales: Math.round(grossPositive),
       netWorth: Math.round(currentNw),
     },
   ]
@@ -254,9 +441,16 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
     {
       id: 'asset-pc',
       user_id: DEMO_USER_ID,
-      name: 'PC Windows Workstation',
+      name: 'PC Windows',
       value_amount: 1650,
       asset_category: 'Tecnología',
+    },
+    {
+      id: 'asset-epson',
+      user_id: DEMO_USER_ID,
+      name: 'Epson EcoTank',
+      value_amount: 320,
+      asset_category: 'Hardware',
     },
     {
       id: 'asset-phone',
@@ -264,13 +458,6 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
       name: 'Smartphone Flagship',
       value_amount: 850,
       asset_category: 'Hardware',
-    },
-    {
-      id: 'asset-cash',
-      user_id: DEMO_USER_ID,
-      name: 'Liquidez / Fondo USD',
-      value_amount: 450,
-      asset_category: 'Liquidez',
     },
   ]
 
@@ -293,7 +480,50 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
     },
   ]
 
-  const metrics = computeLifeMetrics(assets, debts)
+  const transactions: TransactionRow[] = [
+    {
+      id: 'tx-1',
+      user_id: DEMO_USER_ID,
+      type: 'workout_checkin',
+      amount: 60,
+      description: '+60 XP · Sesión de musculación en SportClub (3/4)',
+      created_at: new Date(now - 1000 * 60 * 18).toISOString(),
+    },
+    {
+      id: 'tx-2',
+      user_id: DEMO_USER_ID,
+      type: 'debt_attack',
+      amount: 350,
+      description: '-US$ 350 HP a Tarjeta de Crédito Visa (+210 XP)',
+      created_at: new Date(now - 1000 * 60 * 75).toISOString(),
+    },
+    {
+      id: 'tx-3',
+      user_id: DEMO_USER_ID,
+      type: 'ant_expense',
+      amount: 24,
+      description: '-US$ 24 Daño HP · Delivery: Burger Couple (Hamburguesas dobles)',
+      created_at: new Date(now - 1000 * 60 * 140).toISOString(),
+    },
+    {
+      id: 'tx-4',
+      user_id: DEMO_USER_ID,
+      type: 'income_variable',
+      amount: 300,
+      description: '+US$ 300 Cash Flow · Taykay (Suscripciones) +85 XP',
+      created_at: new Date(now - 1000 * 60 * 260).toISOString(),
+    },
+    {
+      id: 'tx-5',
+      user_id: DEMO_USER_ID,
+      type: 'system',
+      amount: 0,
+      description: 'LIFE RPG PERSONALIZADO // CHICHA ONLINE',
+      created_at: new Date(now - 1000 * 60 * 360).toISOString(),
+    },
+  ]
+
+  const metrics = computeLifeMetrics(assets, debts, transactions)
 
   return {
     profile: {
@@ -301,7 +531,7 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
       username: 'Chicha',
       current_level: 1,
       current_xp: 250,
-      net_worth: metrics.netWorth, // -450 USD -> Modo Supervivencia
+      net_worth: metrics.netWorth,
     },
     assets,
     debts,
@@ -312,48 +542,7 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
       target_weight_kg: 76.0,
       sportclub_sessions_week: 3,
     },
-    transactions: [
-      {
-        id: 'tx-1',
-        user_id: DEMO_USER_ID,
-        type: 'workout_checkin',
-        amount: 50,
-        description: '+50 XP por SportClub (3/4 sesiones semanales)',
-        created_at: new Date(now - 1000 * 60 * 18).toISOString(),
-      },
-      {
-        id: 'tx-2',
-        user_id: DEMO_USER_ID,
-        type: 'debt_attack',
-        amount: 350,
-        description: '-US$ 350 HP a Tarjeta de Crédito Visa (+210 XP)',
-        created_at: new Date(now - 1000 * 60 * 75).toISOString(),
-      },
-      {
-        id: 'tx-3',
-        user_id: DEMO_USER_ID,
-        type: 'extra_expense',
-        amount: 45,
-        description: '-US$ 45 Daño recibido (Gasto hormiga)',
-        created_at: new Date(now - 1000 * 60 * 140).toISOString(),
-      },
-      {
-        id: 'tx-4',
-        user_id: DEMO_USER_ID,
-        type: 'extra_income',
-        amount: 200,
-        description: '+US$ 200 XP ganada (Trabajo extra freelance)',
-        created_at: new Date(now - 1000 * 60 * 260).toISOString(),
-      },
-      {
-        id: 'tx-5',
-        user_id: DEMO_USER_ID,
-        type: 'system',
-        amount: 0,
-        description: 'TERMINAL LIFE RPG ACTIVA // NET WORTH INICIAL: -US$ 450',
-        created_at: new Date(now - 1000 * 60 * 360).toISOString(),
-      },
-    ],
-    progression: buildBaselineProgression(metrics.totalAssets, metrics.totalDebt),
+    transactions,
+    progression: buildBaselineProgression(metrics.grossPositive, metrics.grossNegative),
   }
 }

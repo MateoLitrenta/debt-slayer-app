@@ -24,7 +24,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       .select('*')
       .eq('user_id', userId)
       .order('created_at', { ascending: false })
-      .limit(50),
+      .limit(80),
   ])
 
   let profile = profileRes.data as ProfileRow | null
@@ -63,7 +63,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
   const debts = (debtsRes.data ?? []) as DebtRow[]
   const assets = (assetsRes.data ?? []) as AssetRow[]
   const transactions = (txRes.data ?? []) as TransactionRow[]
-  const metrics = computeLifeMetrics(assets, debts)
+  const metrics = computeLifeMetrics(assets, debts, transactions)
 
   return {
     profile: { ...profile, net_worth: metrics.netWorth },
@@ -71,7 +71,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     assets,
     physical,
     transactions,
-    progression: buildBaselineProgression(metrics.totalAssets, metrics.totalDebt),
+    progression: buildBaselineProgression(metrics.grossPositive, metrics.grossNegative),
   }
 }
 

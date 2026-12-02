@@ -37,10 +37,14 @@ export type TransactionType =
   | 'asset_added'
   | 'asset_updated'
   | 'asset_removed'
-  | 'workout_checkin'
-  | 'weight_update'
+  | 'income_fixed'
+  | 'income_variable'
   | 'extra_income'
+  | 'ant_expense'
   | 'extra_expense'
+  | 'workout_checkin'
+  | 'habit_xp'
+  | 'weight_update'
   | 'system'
 
 export interface TransactionRow {

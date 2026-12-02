@@ -8,9 +8,9 @@ import type { TransactionRow } from '@/types/database'
 const FILTERS = [
   { id: 'all', label: 'ALL' },
   { id: 'debt', label: 'ATAQUES' },
+  { id: 'income', label: 'INGRESOS' },
   { id: 'damage', label: 'DAÑO' },
-  { id: 'physical', label: 'FÍSICO' },
-  { id: 'loot', label: 'LOOT/XP' },
+  { id: 'physical', label: 'HÁBITOS' },
 ]
 
 export default function BattleLog({ entries }: { entries: TransactionRow[] }) {
@@ -19,15 +19,26 @@ export default function BattleLog({ entries }: { entries: TransactionRow[] }) {
   const filtered = entries.filter((item) => {
     if (filter === 'all') return true
     if (filter === 'debt') return item.type === 'debt_attack'
-    if (filter === 'damage')
-      return item.type === 'debt_increase' || item.type === 'extra_expense' || item.type === 'asset_removed'
-    if (filter === 'physical') return item.type === 'workout_checkin' || item.type === 'weight_update'
-    if (filter === 'loot')
+    if (filter === 'income')
       return (
-        item.type === 'asset_added' ||
-        item.type === 'asset_updated' ||
+        item.type === 'income_fixed' ||
+        item.type === 'income_variable' ||
         item.type === 'extra_income' ||
-        item.type === 'system'
+        item.type === 'asset_added' ||
+        item.type === 'asset_updated'
+      )
+    if (filter === 'damage')
+      return (
+        item.type === 'ant_expense' ||
+        item.type === 'extra_expense' ||
+        item.type === 'debt_increase' ||
+        item.type === 'asset_removed'
+      )
+    if (filter === 'physical')
+      return (
+        item.type === 'workout_checkin' ||
+        item.type === 'habit_xp' ||
+        item.type === 'weight_update'
       )
     return true
   })
@@ -36,17 +47,21 @@ export default function BattleLog({ entries }: { entries: TransactionRow[] }) {
     switch (type) {
       case 'debt_attack':
         return { prefix: '[ATK]', text: 'text-[#00ff9d]' }
-      case 'debt_increase':
+      case 'income_fixed':
+      case 'income_variable':
+      case 'extra_income':
+      case 'asset_added':
+      case 'asset_updated':
+        return { prefix: '[ING]', text: 'text-[#00e5ff]' }
+      case 'ant_expense':
       case 'extra_expense':
+      case 'debt_increase':
       case 'asset_removed':
         return { prefix: '[DMG]', text: 'text-[#ff4d6d]' }
       case 'workout_checkin':
+      case 'habit_xp':
       case 'weight_update':
         return { prefix: '[FIT]', text: 'text-sky-300' }
-      case 'asset_added':
-      case 'asset_updated':
-      case 'extra_income':
-        return { prefix: '[BUF]', text: 'text-[#00e5ff]' }
       default:
         return { prefix: '[SYS]', text: 'text-emerald-400/80' }
     }
@@ -64,7 +79,7 @@ export default function BattleLog({ entries }: { entries: TransactionRow[] }) {
               Historial de Batalla
             </h2>
             <p className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
-              TRANSACTIONS.TTY // SUPABASE SYNC LOG
+              TRANSACTIONS.TTY // SUPABASE LIVE LOG
             </p>
           </div>
         </div>
@@ -79,7 +94,9 @@ export default function BattleLog({ entries }: { entries: TransactionRow[] }) {
                 filter === f.id
                   ? f.id === 'physical'
                     ? 'bg-sky-400/20 text-sky-300'
-                    : 'bg-[#00ff9d]/15 text-[#00ff9d]'
+                    : f.id === 'damage'
+                      ? 'bg-[#ff2e55]/20 text-[#ff6b85]'
+                      : 'bg-[#00ff9d]/15 text-[#00ff9d]'
                   : 'text-slate-500 hover:text-slate-300'
               }`}
             >

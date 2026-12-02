@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Flame, Gem, PlusCircle, ShieldAlert, TrendingUp, X } from 'lucide-react'
+import { ANT_EXPENSE_PRESETS, INCOME_PRESETS } from '@/lib/rpgLogic'
 import type { DebtRow } from '@/types/database'
 
 export type QuickModalMode = 'income' | 'expense' | 'boss-regen' | 'boss' | 'asset' | null
@@ -30,11 +31,11 @@ export default function QuickEventModal({
 
   useEffect(() => {
     if (mode === 'income') {
-      setAmount('250')
-      setLabel('Trabajo extra freelance')
+      setAmount('650')
+      setLabel('MSL Factory (Proyecto web / automatización)')
     } else if (mode === 'expense') {
-      setAmount('45')
-      setLabel('Gasto hormiga')
+      setAmount('24')
+      setLabel('Delivery: Burger Couple (Hamburguesas dobles)')
     } else if (mode === 'boss-regen') {
       setAmount('150')
       setLabel('Nuevo consumo / interés')
@@ -42,9 +43,9 @@ export default function QuickEventModal({
       setAmount('1200')
       setLabel('')
     } else if (mode === 'asset') {
-      setAmount('600')
+      setAmount('320')
       setLabel('')
-      setCategory('Tecnología')
+      setCategory('Hardware')
     }
   }, [mode, targetDebt])
 
@@ -63,27 +64,27 @@ export default function QuickEventModal({
 
   const config = {
     income: {
-      title: 'Registrar Ingreso Extra',
-      subtitle: 'SUMA A LIQUIDEZ USD & NET WORTH // +XP',
+      title: 'Registrar Ingreso (Cash Flow)',
+      subtitle: 'SUMA AL NET WORTH EXACTO // +XP',
       icon: TrendingUp,
       accent: 'text-[#00e5ff]',
       iconBox: 'border-[#00e5ff]/40 bg-[#00e5ff]/10 text-[#00e5ff]',
       amountLabel: 'Monto del ingreso (USD)',
       textLabel: 'Fuente del ingreso',
-      textPlaceholder: 'Ej: Proyecto freelance, bono, venta...',
+      textPlaceholder: "Ej: St. Brendan's College, MSL Factory, Taykay, Zéilo...",
       buttonText: 'Acreditar Ingreso (+XP)',
       buttonClass:
         'border border-[#00e5ff]/70 bg-[#00e5ff]/15 text-[#00e5ff] hover:bg-[#00e5ff]/25 shadow-[0_0_20px_rgba(0,229,255,0.22)]',
     },
     expense: {
-      title: 'Registrar Gasto Extra',
-      subtitle: 'DAÑO RECIBIDO POR CHICHA // LOG DE IMPACTO',
+      title: 'Registrar Gasto Hormiga (Daño HP)',
+      subtitle: 'RESTA NET WORTH Y BAJA HP DE CHICHA',
       icon: ShieldAlert,
       accent: 'text-[#ff4d6d]',
       iconBox: 'border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff4d6d]',
       amountLabel: 'Monto del gasto (USD)',
-      textLabel: 'Concepto del gasto',
-      textPlaceholder: 'Ej: Gasto hormiga, salida, compra impulsiva...',
+      textLabel: 'Concepto del daño',
+      textPlaceholder: 'Ej: Burger Couple, Sushi Crunch, Mi Gusto, Rappi...',
       buttonText: 'Registrar Daño Recibido',
       buttonClass: 'btn-crimson-execute',
     },
@@ -113,13 +114,13 @@ export default function QuickEventModal({
     },
     asset: {
       title: 'Agregar Loot (Nuevo Activo)',
-      subtitle: 'EQUIPAMIENTO, LIQUIDEZ O INVERSIÓN (USD)',
+      subtitle: 'MACBOOK M5 PRO · PC WINDOWS · EPSON ECOTANK',
       icon: Gem,
       accent: 'text-[#00ff9d]',
       iconBox: 'border-[#00ff9d]/40 bg-[#00ff9d]/10 text-[#00ff9d]',
       amountLabel: 'Valor estimado en USD',
       textLabel: 'Nombre del Activo / Loot',
-      textPlaceholder: 'Ej: Monitor Studio Display, ETF S&P500, Ahorro USD...',
+      textPlaceholder: 'Ej: Epson EcoTank, Monitor 4K, Inversión ETF...',
       buttonText: 'Agregar Loot (+Net Worth)',
       buttonClass: 'btn-neon-attack',
     },
@@ -170,7 +171,44 @@ export default function QuickEventModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        {/* Presets inside modal for fast selection */}
+        {mode === 'expense' && (
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {ANT_EXPENSE_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setLabel(`${p.label} (${p.detail})`)
+                  setAmount(String(p.amountUsd))
+                }}
+                className="font-mono-num cursor-pointer rounded-lg border border-[#ff2e55]/30 bg-[#ff2e55]/10 px-2 py-1 text-[10px] font-semibold text-[#ff6b85] transition hover:border-[#ff2e55] hover:bg-[#ff2e55]/20"
+              >
+                {p.label.replace('Delivery: ', '').replace('Antojo nocturno: ', '')} (-US$ {p.amountUsd})
+              </button>
+            ))}
+          </div>
+        )}
+
+        {mode === 'income' && (
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {INCOME_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setLabel(`${p.label} (${p.subtitle})`)
+                  setAmount(String(p.defaultAmountUsd))
+                }}
+                className="font-mono-num cursor-pointer rounded-lg border border-[#00e5ff]/30 bg-[#00e5ff]/10 px-2 py-1 text-[10px] font-semibold text-[#00e5ff] transition hover:border-[#00e5ff] hover:bg-[#00e5ff]/20"
+              >
+                {p.label} (+US$ {p.defaultAmountUsd})
+              </button>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               {config.textLabel}

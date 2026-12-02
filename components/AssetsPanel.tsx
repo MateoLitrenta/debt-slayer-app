@@ -9,6 +9,7 @@ import {
   Monitor,
   Pencil,
   Plus,
+  Printer,
   Smartphone,
   Trash2,
   TrendingUp,
@@ -20,6 +21,7 @@ import type { AssetRow } from '@/types/database'
 
 function getAssetIcon(category: string, name: string) {
   const lower = `${category} ${name}`.toLowerCase()
+  if (lower.includes('epson') || lower.includes('ecotank') || lower.includes('impresora')) return Printer
   if (lower.includes('macbook') || lower.includes('laptop') || lower.includes('notebook')) return Laptop
   if (lower.includes('pc') || lower.includes('windows') || lower.includes('monitor')) return Monitor
   if (lower.includes('phone') || lower.includes('celular') || lower.includes('iphone')) return Smartphone
@@ -76,7 +78,7 @@ export default function AssetsPanel({
               </span>
             </div>
             <p className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
-              BIENES Y LIQUIDEZ EN USD // SUMA AL NET WORTH
+              MACBOOK M5 PRO · PC WINDOWS · EPSON ECOTANK · BIENES EN USD
             </p>
           </div>
         </div>
@@ -91,7 +93,6 @@ export default function AssetsPanel({
         </button>
       </div>
 
-      {/* Total Loot Banner */}
       <div className="neu-inset mb-4 flex items-center justify-between rounded-xl px-4 py-3">
         <span className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           TOTAL ACTIVOS (USD)
@@ -101,11 +102,10 @@ export default function AssetsPanel({
         </span>
       </div>
 
-      {/* Loot List */}
       <div className="flex-1 space-y-2.5">
         {assets.length === 0 ? (
           <div className="neu-inset rounded-xl px-4 py-8 text-center font-mono-num text-xs text-slate-500">
-            No tenés activos registrados. Tocá &quot;Agregar Loot&quot; para sumar bienes o ahorros en USD.
+            No tenés activos registrados. Tocá &quot;Agregar Loot&quot; para sumar bienes en USD.
           </div>
         ) : (
           assets.map((asset) => {

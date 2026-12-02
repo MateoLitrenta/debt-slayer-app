@@ -1,10 +1,13 @@
 'use client'
 
+import { useState } from 'react'
+import Image from 'next/image'
 import {
   AlertTriangle,
   Coffee,
   Dumbbell,
   Flame,
+  Heart,
   Home,
   Laptop,
   Moon,
@@ -12,9 +15,7 @@ import {
   Shield,
   Sparkles,
   Sun,
-  Swords,
   TrendingUp,
-  Trophy,
   User,
   Zap,
 } from 'lucide-react'
@@ -29,23 +30,20 @@ import {
 } from '@/lib/rpgLogic'
 import type { PhysicalStatsRow, ProfileRow } from '@/types/database'
 
-// TODO: Insertar render 3D de Chicha (reemplazar cadena vacía por la ruta en /public, ej: '/chicha-3d.png')
-const CHICHA_RENDER_3D_SRC = ''
-
 const PHASE_ICON_SETS = {
   survival: [
     { icon: Moon, label: 'Madrugada' },
-    { icon: Laptop, label: 'Overtime' },
+    { icon: Laptop, label: 'MSL Factory' },
     { icon: Coffee, label: 'Resistencia' },
   ],
   rowing: [
     { icon: Dumbbell, label: 'SportClub' },
-    { icon: TrendingUp, label: 'Net Worth +' },
+    { icon: TrendingUp, label: 'Cash Flow +' },
     { icon: Shield, label: 'En Control' },
   ],
   expansion: [
-    { icon: Flame, label: 'Asado' },
-    { icon: Sun, label: 'Pádel' },
+    { icon: Flame, label: 'Asado en casa' },
+    { icon: Sun, label: 'Champagnat' },
     { icon: Home, label: 'Mudanza' },
   ],
 }
@@ -55,38 +53,62 @@ interface HeroSectionProps {
   physical: PhysicalStatsRow
   metrics: {
     totalAssets: number
+    totalIncome: number
     totalDebt: number
+    totalExpenses: number
     netWorth: number
     debtPaidPct: number
     phase: LifePhaseMeta
     amountToNextPhase: number
     nextPhaseName: string | null
   }
+  characterHp: number
   energyPct: number
-  slainCount: number
-  totalBossesCount: number
-  avatarDamage: { id: number; amount: number; reason: string } | null
-  justEvolved: boolean
+  avatarFx: {
+    id: number
+    kind: 'damage' | 'xp'
+    label: string
+    detail?: string
+  } | null
 }
 
 export default function HeroSection({
   profile,
   physical,
   metrics,
+  characterHp,
   energyPct,
-  slainCount,
-  totalBossesCount,
-  avatarDamage,
-  justEvolved,
+  avatarFx,
 }: HeroSectionProps) {
+  const [imgError, setImgError] = useState(false)
+
   const rank = getPlayerRank(profile.current_level)
   const xpToNext = getXpToNextLevel(profile.current_level)
   const xpPercent = Math.min(100, Math.round((profile.current_xp / xpToNext) * 100))
-  const { phase, totalAssets, totalDebt, netWorth, debtPaidPct, amountToNextPhase, nextPhaseName } =
-    metrics
+  const {
+    phase,
+    totalAssets,
+    totalIncome,
+    totalDebt,
+    totalExpenses,
+    netWorth,
+    amountToNextPhase,
+    nextPhaseName,
+  } = metrics
   const isPositiveNetWorth = netWorth >= 0
   const sceneIcons = PHASE_ICON_SETS[phase.id]
   const phaseList = [LIFE_PHASES.survival, LIFE_PHASES.rowing, LIFE_PHASES.expansion]
+
+  const isDamageFx = avatarFx?.kind === 'damage'
+  const isXpFx = avatarFx?.kind === 'xp'
+  const isLowHp = characterHp <= 45
+
+  const hpBarColor =
+    characterHp > 65
+      ? 'from-[#00e5ff] via-[#00ff9d] to-emerald-300'
+      : characterHp > 35
+        ? 'from-amber-500 via-orange-400 to-yellow-300'
+        : 'from-[#d9143c] via-[#ff2e55] to-orange-500'
 
   return (
     <section className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
@@ -165,38 +187,64 @@ export default function HeroSection({
               </span>
             </div>
           </div>
+
+          {/* Character HP Bar */}
+          <div className="neu-inset rounded-xl p-3">
+            <div className="mb-1.5 flex items-center justify-between text-[11px]">
+              <span className="font-mono-num flex items-center gap-1.5 font-semibold text-slate-300">
+                <Heart
+                  className={`h-3.5 w-3.5 ${
+                    isLowHp || isDamageFx ? 'animate-pulse text-[#ff2e55]' : 'text-[#00ff9d]'
+                  }`}
+                />
+                VIDA DE CHICHA (HP)
+              </span>
+              <span
+                className={`font-mono-num font-bold ${
+                  isLowHp ? 'text-[#ff4d6d]' : 'text-slate-100'
+                }`}
+              >
+                {characterHp}/100
+              </span>
+            </div>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#090b0f] ring-1 ring-white/[0.06]">
+              <div
+                className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${hpBarColor}`}
+                style={{ width: `${Math.max(4, characterHp)}%` }}
+              />
+            </div>
+          </div>
         </div>
 
-        {/* Bottom Stats */}
         <div className="mt-4 grid grid-cols-2 gap-2.5">
-          <div className="neu-inset rounded-xl px-3 py-2.5">
+          <div className="neu-inset rounded-xl px-3 py-2">
             <div className="font-mono-num flex items-center gap-1 text-[10px] uppercase text-slate-500">
               <Sparkles className="h-3 w-3 text-[#00e5ff]" />
-              SIG. NIVEL
+              SIG. LVL
             </div>
-            <div className="font-mono-num mt-1 text-sm font-bold text-slate-200">
+            <div className="font-mono-num mt-0.5 text-xs font-bold text-slate-200">
               -{(xpToNext - profile.current_xp).toLocaleString('es-AR')} XP
             </div>
           </div>
-          <div className="neu-inset rounded-xl px-3 py-2.5">
+          <div className="neu-inset rounded-xl px-3 py-2">
             <div className="font-mono-num flex items-center gap-1 text-[10px] uppercase text-slate-500">
               <Dumbbell className="h-3 w-3 text-sky-400" />
               FUERZA
             </div>
-            <div className="font-mono-num mt-1 text-sm font-bold text-sky-300">
+            <div className="font-mono-num mt-0.5 text-xs font-bold text-sky-300">
               {energyPct}%
             </div>
           </div>
         </div>
       </div>
 
-      {/* CENTER HERO: AVATAR PRINCIPAL "CHICHA" */}
+      {/* CENTER HERO: RENDER 3D AVATAR DE CHICHA */}
       <div
         className={`neu-panel relative flex flex-col justify-between overflow-hidden rounded-2xl p-5 sm:p-6 lg:col-span-6 ${
-          avatarDamage
-            ? 'animate-avatar-damage border-[#ff2e55]/80'
-            : justEvolved
-              ? 'animate-avatar-evolve border-[#00ff9d]/70'
+          isDamageFx
+            ? 'animate-avatar-damage border-[#ff2e55]/85'
+            : isXpFx
+              ? 'animate-avatar-xp border-[#00ff9d]/85'
               : ''
         }`}
       >
@@ -206,9 +254,11 @@ export default function HeroSection({
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] transition-all duration-500"
           style={{
-            background: avatarDamage
+            background: isDamageFx
               ? 'linear-gradient(90deg, #ff2e55, #ff6b2b, #ff2e55)'
-              : `linear-gradient(90deg, transparent, ${phase.accentHex}, transparent)`,
+              : isXpFx
+                ? 'linear-gradient(90deg, #00e5ff, #00ff9d, #00e5ff)'
+                : `linear-gradient(90deg, transparent, ${phase.accentHex}, transparent)`,
           }}
         />
 
@@ -216,7 +266,7 @@ export default function HeroSection({
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
           <div>
             <span className="font-mono-num text-[10px] font-semibold uppercase tracking-widest text-slate-400">
-              AVATAR CENTRAL // EVOLUCIÓN POR NET WORTH
+              AVATAR 3D // EVOLUCIÓN POR NET WORTH
             </span>
             <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
               <h2 className="font-display text-2xl font-bold tracking-tight text-white">
@@ -235,83 +285,123 @@ export default function HeroSection({
           </span>
         </div>
 
-        {/* Dynamic Character Stage */}
+        {/* Dynamic Character Stage with Next.js <Image src="/avatar-chicha.jpg" /> */}
         <div className="neu-inset relative z-10 my-4 overflow-hidden rounded-2xl p-4 sm:p-5">
-          {avatarDamage && (
+          {isDamageFx && avatarFx && (
             <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-[#ff2e55]/65 bg-[#ff2e55]/20 px-3 py-2 text-[#ff708c] shadow-[0_0_24px_rgba(255,46,85,0.28)]">
               <div className="flex items-center gap-2 font-mono-num text-xs font-bold">
                 <AlertTriangle className="h-4 w-4 shrink-0 animate-pulse text-[#ff2e55]" />
                 <span>
-                  ¡DAÑO RECIBIDO! -{formatUsd(avatarDamage.amount)} ({avatarDamage.reason})
+                  ¡DAÑO AL HP! {avatarFx.label}
+                  {avatarFx.detail ? ` (${avatarFx.detail})` : ''}
                 </span>
               </div>
-              <span className="font-mono-num rounded bg-[#ff2e55]/30 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                ALERTA
+              <span className="font-mono-num rounded bg-[#ff2e55]/35 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                GLITCH
               </span>
             </div>
           )}
 
-          {!avatarDamage && justEvolved && (
-            <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-[#00ff9d]/55 bg-[#00ff9d]/15 px-3 py-2 text-[#00ff9d] shadow-[0_0_24px_rgba(0,255,157,0.22)]">
+          {isXpFx && avatarFx && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-[#00ff9d]/60 bg-[#00ff9d]/15 px-3 py-2 text-[#00ff9d] shadow-[0_0_24px_rgba(0,255,157,0.28)]">
               <div className="flex items-center gap-2 font-mono-num text-xs font-bold">
-                <Sparkles className="h-4 w-4 shrink-0" />
-                <span>¡EVOLUCIÓN DE CHICHA! ENTRÓ EN {phase.name.toUpperCase()}</span>
+                <Zap className="h-4 w-4 shrink-0 text-[#00ff9d]" />
+                <span>
+                  {avatarFx.label}
+                  {avatarFx.detail ? ` · ${avatarFx.detail}` : ''}
+                </span>
               </div>
               <span className="font-mono-num rounded bg-[#00ff9d]/25 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                NEW STAGE
+                XP BOOST
               </span>
             </div>
           )}
 
           <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-center">
-            {/* Avatar 3D Render Placeholder */}
+            {/* Avatar 3D Next.js <Image> with Red/Glitch (damage) & Bright Green (XP) effects */}
             <div className="relative flex shrink-0 flex-col items-center">
               <div
-                className={`relative flex h-32 w-32 items-center justify-center overflow-hidden rounded-full border-2 bg-gradient-to-br transition-all duration-500 ${
-                  avatarDamage
-                    ? 'border-[#ff2e55] from-[#ff2e55]/45 via-[#3d111d] to-[#140a0e]'
-                    : phase.avatarBg
+                className={`relative flex h-36 w-36 items-center justify-center overflow-hidden rounded-full border-2 bg-gradient-to-br transition-all duration-300 ${
+                  isDamageFx || isLowHp
+                    ? 'animate-avatar-glitch border-[#ff2e55] from-[#ff2e55]/45 via-[#3d111d] to-[#140a0e] shadow-[0_0_40px_rgba(255,46,85,0.65)]'
+                    : isXpFx
+                      ? 'border-[#00ff9d] from-[#00ff9d]/35 via-[#0d3326] to-[#091612] shadow-[0_0_46px_rgba(0,255,157,0.75)] brightness-115 saturate-125'
+                      : phase.avatarBg
                 }`}
-                style={{
-                  borderColor: avatarDamage ? '#ff2e55' : phase.accentHex,
-                  boxShadow: avatarDamage
-                    ? '0 0 36px rgba(255,46,85,0.55), inset 0 0 24px rgba(255,46,85,0.28)'
-                    : `0 0 32px ${phase.accentHex}33, inset 0 0 24px ${phase.accentHex}1f`,
-                }}
+                style={
+                  !isDamageFx && !isXpFx && !isLowHp
+                    ? {
+                        borderColor: phase.accentHex,
+                        boxShadow: `0 0 32px ${phase.accentHex}33, inset 0 0 24px ${phase.accentHex}1f`,
+                      }
+                    : undefined
+                }
               >
-                {/* // TODO: Insertar render 3D de Chicha */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={CHICHA_RENDER_3D_SRC || undefined}
-                  alt={`Render 3D de ${profile.username} - ${phase.name}`}
-                  className={CHICHA_RENDER_3D_SRC ? 'h-full w-full object-cover' : 'hidden'}
-                />
-
-                {!CHICHA_RENDER_3D_SRC && (
-                  <div className="flex flex-col items-center justify-center">
+                {!imgError ? (
+                  <Image
+                    src="/avatar-chicha.jpg"
+                    alt="Render 3D de Chicha"
+                    fill
+                    sizes="144px"
+                    priority
+                    onError={() => setImgError(true)}
+                    className={`object-cover transition-all duration-300 ${
+                      isDamageFx || isLowHp
+                        ? 'contrast-125 hue-rotate-[-16deg] saturate-150'
+                        : isXpFx
+                          ? 'brightness-115 contrast-105 saturate-125'
+                          : ''
+                    }`}
+                  />
+                ) : (
+                  <div className="flex flex-col items-center justify-center px-3 text-center">
                     <User
-                      className="animate-subtle-float h-14 w-14 stroke-[1.75] transition-colors duration-500"
-                      style={{ color: avatarDamage ? '#ff6b85' : phase.accentHex }}
+                      className="animate-subtle-float h-14 w-14 stroke-[1.75]"
+                      style={{
+                        color: isDamageFx || isLowHp ? '#ff5c7c' : isXpFx ? '#00ff9d' : phase.accentHex,
+                      }}
                     />
-                    <span className="font-mono-num mt-1 text-[9px] font-bold uppercase tracking-widest text-white/75">
-                      CHICHA 3D
+                    <span className="font-mono-num mt-1 text-[9px] font-bold uppercase tracking-widest text-white/80">
+                      /avatar-chicha.jpg
                     </span>
                   </div>
+                )}
+
+                {/* Red scanline glitch overlay when damaged */}
+                {(isDamageFx || isLowHp) && (
+                  <div
+                    className="pointer-events-none absolute inset-0 bg-[#ff2e55]/20 mix-blend-screen"
+                    style={{
+                      backgroundImage:
+                        'repeating-linear-gradient(0deg, rgba(255,46,85,0.28) 0px, rgba(255,46,85,0.28) 2px, transparent 2px, transparent 5px)',
+                    }}
+                  />
+                )}
+
+                {/* Bright emerald radiant ring overlay when XP gained */}
+                {isXpFx && (
+                  <div className="pointer-events-none absolute inset-0 rounded-full ring-4 ring-inset ring-[#00ff9d]/55" />
                 )}
               </div>
 
               <div
-                className="font-mono-num -mt-3 rounded-full border bg-[#10131a] px-2.5 py-0.5 text-[10px] font-bold shadow-lg"
-                style={{
-                  borderColor: avatarDamage ? '#ff2e55' : `${phase.accentHex}66`,
-                  color: avatarDamage ? '#ff5c7c' : phase.accentHex,
-                }}
+                className={`font-mono-num -mt-3 rounded-full border bg-[#10131a] px-2.5 py-0.5 text-[10px] font-bold shadow-lg ${
+                  isDamageFx || isLowHp
+                    ? 'border-[#ff2e55] text-[#ff5c7c]'
+                    : isXpFx
+                      ? 'border-[#00ff9d] text-[#00ff9d]'
+                      : 'border-white/20 text-slate-200'
+                }`}
               >
-                {avatarDamage ? 'DAÑO CRIT' : `LVL ${String(profile.current_level).padStart(2, '0')}`}
+                {isDamageFx
+                  ? 'HP DOWN'
+                  : isXpFx
+                    ? '+XP GAIN'
+                    : `HP ${characterHp}%`}
               </div>
             </div>
 
-            {/* Character Narrative */}
+            {/* Narrative */}
             <div className="min-w-0 flex-1 text-center sm:text-left">
               <div className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 {phase.thresholdLabel} ·{' '}
@@ -341,11 +431,11 @@ export default function HeroSection({
           </div>
         </div>
 
-        {/* 3-Stage Evolution Stepper */}
+        {/* 3-Stage Net Worth Stepper */}
         <div className="relative z-10 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className="font-mono-num font-semibold text-slate-300">
-              DEUDA LIQUIDADA: <strong className="text-[#00ff9d]">{debtPaidPct}%</strong>
+              ESTADO ACTUAL: <strong style={{ color: phase.accentHex }}>{phase.name}</strong>
             </span>
             {nextPhaseName ? (
               <span className="font-mono-num text-slate-400">
@@ -410,7 +500,7 @@ export default function HeroSection({
         </div>
       </div>
 
-      {/* RIGHT CARD: NET WORTH TOTAL (ACTIVOS - DEUDAS) */}
+      {/* RIGHT CARD: NET WORTH EXACTO = (ACTIVOS + INGRESOS) - (DEUDAS + GASTOS) */}
       <div className="neu-panel relative flex flex-col justify-between overflow-hidden rounded-2xl p-5 lg:col-span-3">
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] transition-all duration-500"
@@ -421,7 +511,7 @@ export default function HeroSection({
           }}
         />
 
-        <div className="space-y-4">
+        <div className="space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono-num text-[10px] font-semibold uppercase tracking-widest text-slate-400">
               NET WORTH TOTAL
@@ -431,12 +521,12 @@ export default function HeroSection({
             />
           </div>
 
-          <div className="neu-inset flex flex-col items-center justify-center rounded-xl px-3 py-5 text-center">
-            <span className="font-mono-num text-[10px] uppercase tracking-widest text-slate-500">
-              ACTIVOS − DEUDAS (USD)
+          <div className="neu-inset flex flex-col items-center justify-center rounded-xl px-3 py-4 text-center">
+            <span className="font-mono-num text-[9px] uppercase tracking-wider text-slate-500">
+              (ACTIVOS + INGRESOS) − (DEUDAS + GASTOS)
             </span>
             <div
-              className={`font-mono-num mt-2 text-3xl font-bold tracking-tight transition-colors duration-300 ${
+              className={`font-mono-num mt-1.5 text-3xl font-bold tracking-tight transition-colors duration-300 ${
                 isPositiveNetWorth
                   ? 'text-[#00ff9d] drop-shadow-[0_0_16px_rgba(0,255,157,0.35)]'
                   : 'text-[#ff2e55] drop-shadow-[0_0_16px_rgba(255,46,85,0.35)]'
@@ -446,7 +536,7 @@ export default function HeroSection({
             </div>
 
             <span
-              className={`font-mono-num mt-3 inline-flex items-center rounded-md border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${
+              className={`font-mono-num mt-2.5 inline-flex items-center rounded-md border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${
                 isPositiveNetWorth
                   ? 'border-[#00ff9d]/35 bg-[#00ff9d]/12 text-[#00ff9d]'
                   : 'border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff5c7c]'
@@ -457,33 +547,30 @@ export default function HeroSection({
           </div>
         </div>
 
-        <div className="mt-4 space-y-2.5">
-          <div className="neu-inset flex items-center justify-between rounded-xl px-3 py-2.5">
-            <span className="font-mono-num text-[10px] uppercase text-slate-400">
-              ACTIVOS (LOOT)
-            </span>
-            <span className="font-mono-num text-sm font-bold text-[#00ff9d]">
+        {/* Exact 4-Term Formula Breakdown */}
+        <div className="mt-4 space-y-2">
+          <div className="neu-inset flex items-center justify-between rounded-lg px-3 py-2">
+            <span className="font-mono-num text-[10px] uppercase text-slate-400">+ ACTIVOS</span>
+            <span className="font-mono-num text-xs font-bold text-[#00ff9d]">
               +{formatUsd(totalAssets)}
             </span>
           </div>
-
-          <div className="neu-inset flex items-center justify-between rounded-xl px-3 py-2.5">
-            <span className="font-mono-num text-[10px] uppercase text-slate-400">
-              DEUDAS (JEFES)
+          <div className="neu-inset flex items-center justify-between rounded-lg px-3 py-2">
+            <span className="font-mono-num text-[10px] uppercase text-slate-400">+ INGRESOS</span>
+            <span className="font-mono-num text-xs font-bold text-[#00e5ff]">
+              +{formatUsd(totalIncome)}
             </span>
-            <span className="font-mono-num text-sm font-bold text-[#ff2e55]">
+          </div>
+          <div className="neu-inset flex items-center justify-between rounded-lg px-3 py-2">
+            <span className="font-mono-num text-[10px] uppercase text-slate-400">− DEUDAS</span>
+            <span className="font-mono-num text-xs font-bold text-[#ff2e55]">
               -{formatUsd(totalDebt)}
             </span>
           </div>
-
-          <div className="neu-inset flex items-center justify-between rounded-xl px-3 py-2">
-            <span className="font-mono-num flex items-center gap-1 text-[10px] uppercase text-slate-400">
-              <Trophy className="h-3 w-3 text-[#00ff9d]" />
-              JEFES CAÍDOS
-            </span>
-            <span className="font-mono-num flex items-center gap-1.5 text-xs font-bold text-slate-200">
-              <Swords className="h-3 w-3 text-slate-500" />
-              {slainCount} / {totalBossesCount}
+          <div className="neu-inset flex items-center justify-between rounded-lg px-3 py-2">
+            <span className="font-mono-num text-[10px] uppercase text-slate-400">− GASTOS</span>
+            <span className="font-mono-num text-xs font-bold text-orange-400">
+              -{formatUsd(totalExpenses)}
             </span>
           </div>
         </div>
