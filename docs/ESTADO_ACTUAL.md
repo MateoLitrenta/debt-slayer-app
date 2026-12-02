@@ -2,7 +2,7 @@
 
 **Última actualización**: Fase 1A — Avatar Interactivo CHICHA y Reorganización del Dashboard  
 **Rama de trabajo actual**: `antigravity/debt-slayer-phase-1a`  
-**Último commit validado en `main`**: `bab9144` (*Remove auth UI & add interactive Framer Motion Chicha avatar*)
+**Último commit de código validado en rama**: `c907de3` (sobre `main` en `bab9144`)
 
 ---
 
@@ -46,8 +46,19 @@
    - Prioridad estrictamente financiera: (1) CHICHA y progresión, (2) Dinero disponible y patrimonio neto, (3) Ingresos y gastos, (4) Deudas, (5) Activos, (6) Evolución financiera, (7) Historial de movimientos, (8) **Estado físico y hábitos al final** con menor protagonismo visual.
 4. **Aislamiento de Preview / Sandbox**:
    - En entornos Vercel Preview (`NEXT_PUBLIC_VERCEL_ENV === 'preview'`) o con `?sandbox=1`, el dashboard funciona en modo sintético aislado sin escribir en Supabase de producción, e incluye un selector discreto para probar los 6 estados de CHICHA.
-5. **Pruebas automatizadas focalizadas** (`tests/lifeRpg.test.ts`):
-   - Validación de fórmulas financieras, progresión de niveles/experiencia, estados del avatar y ausencia de terminología legada.
+5. **Pruebas automatizadas focalizadas** (`tests/phase1a.test.ts`):
+   - Validación de fórmulas financieras, progresión de niveles/experiencia, estados del avatar, ordenamiento de secciones y ausencia de terminología legada (`5/5` en verde).
+
+### Validaciones reales ejecutadas (Fase 1A)
+- `npx tsc --noEmit`: 0 errores.
+- `npm test` (`node --test tests/phase1a.test.ts`): 5/5 pruebas aprobadas.
+- `npm run build`: build de producción completado sin errores (`/` prerenderizado + `First Load JS` 358 kB).
+- `npm run lint`: bloqueado por falta de configuración previa de ESLint (`next lint` solicita configuración interactiva); documentado como pendiente.
+- **Navegador real (Google Chrome headless contra build de producción en `?sandbox=1`)**:
+  - Viewports validados: `320px`, `390px`, `768px`, `1280px`, `1440px` — `0` desbordes horizontales (`scrollWidth <= innerWidth` en todos).
+  - Errores de consola y excepciones en página: `0` (se detectó y corrigió un mismatch de hidratación SSR/CSR causado por timestamps dinámicos en el snapshot sintético).
+  - Interacciones validadas: clic/toque sobre CHICHA (`Celebrando`), conmutación manual de los 6 estados (`idle`, `happy`, `focused`, `worried`, `celebrating`, `levelUp`), registro de cobro sintético con `0` requests a `supabase.co`.
+  - Integridad de base de producción (`vgrlkblhxpzhsgscquuo`): confirmada idéntica en modo solo lectura (`profiles: 1`, `assets: 0`, `debts: 0`, `physical_stats: 1`, `transactions: 9`).
 
 ---
 
