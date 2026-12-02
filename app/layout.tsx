@@ -18,9 +18,9 @@ const jetbrainsMono = JetBrains_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'LIFE RPG // Debt Slayer & Net Worth Terminal',
+  title: 'Debt Slayer // Progreso Financiero & CHICHA',
   description:
-    'Terminal financiera RPG dark para trackear Patrimonio Neto (Net Worth), gamificar el pago de deudas y medir tu evolución física.',
+    'Aplicación financiera personal con estética gamer oscura para administrar patrimonio neto, deudas, activos y progreso financiero.',
 }
 
 export default function RootLayout({

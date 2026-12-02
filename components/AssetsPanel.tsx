@@ -4,9 +4,9 @@ import { useState } from 'react'
 import {
   Building2,
   Check,
-  Gem,
   Laptop,
   Monitor,
+  Package,
   Pencil,
   Plus,
   Printer,
@@ -28,7 +28,7 @@ function getAssetIcon(category: string, name: string) {
   if (lower.includes('liquidez') || lower.includes('usd') || lower.includes('cash')) return Wallet
   if (lower.includes('propiedad') || lower.includes('depto') || lower.includes('casa')) return Building2
   if (lower.includes('invers') || lower.includes('etf') || lower.includes('cripto')) return TrendingUp
-  return Gem
+  return Package
 }
 
 interface AssetsPanelProps {
@@ -65,20 +65,18 @@ export default function AssetsPanel({
     <section className="neu-panel flex h-full flex-col rounded-2xl p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#00ff9d]/35 bg-[#00ff9d]/10 text-[#00ff9d]">
-            <Gem className="h-4 w-4" />
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#00ff9d]/35 bg-[#00ff9d]/10 text-[#00ff9d]">
+            <Package className="h-4 w-4" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="font-display text-lg font-bold tracking-tight text-white">
-                Mis Activos (Loot)
-              </h2>
-              <span className="font-mono-num rounded-md border border-[#00ff9d]/30 bg-[#00ff9d]/10 px-2 py-0.5 text-[10px] font-bold text-[#00ff9d]">
-                {assets.length} ÍTEMS
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-lg font-bold tracking-tight text-white">Activos</h2>
+              <span className="font-mono-num rounded-md border border-[#00ff9d]/30 bg-[#00ff9d]/10 px-2 py-0.5 text-[11px] font-bold text-[#00ff9d]">
+                {assets.length} {assets.length === 1 ? 'bien' : 'bienes'}
               </span>
             </div>
-            <p className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
-              MACBOOK M5 PRO · PC WINDOWS · EPSON ECOTANK · BIENES EN USD
+            <p className="font-mono-num text-[11px] text-slate-400">
+              Bienes y ahorros en USD que suman a tu patrimonio neto
             </p>
           </div>
         </div>
@@ -86,16 +84,16 @@ export default function AssetsPanel({
         <button
           type="button"
           onClick={onOpenAddAsset}
-          className="btn-neon-attack inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
+          className="btn-neon-primary inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>Agregar Loot</span>
+          <span>Agregar activo</span>
         </button>
       </div>
 
       <div className="neu-inset mb-4 flex items-center justify-between rounded-xl px-4 py-3">
         <span className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          TOTAL ACTIVOS (USD)
+          Total activos (USD)
         </span>
         <span className="font-mono-num text-xl font-bold text-[#00ff9d]">
           {formatUsd(totalAssets)}
@@ -104,8 +102,8 @@ export default function AssetsPanel({
 
       <div className="flex-1 space-y-2.5">
         {assets.length === 0 ? (
-          <div className="neu-inset rounded-xl px-4 py-8 text-center font-mono-num text-xs text-slate-500">
-            No tenés activos registrados. Tocá &quot;Agregar Loot&quot; para sumar bienes en USD.
+          <div className="neu-inset rounded-xl px-4 py-8 text-center text-xs text-slate-400">
+            Todavía no cargaste activos. Tocá &quot;Agregar activo&quot; para registrar tus bienes o ahorros en USD.
           </div>
         ) : (
           assets.map((asset) => {
@@ -126,10 +124,10 @@ export default function AssetsPanel({
                     </div>
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold text-white">{asset.name}</div>
-                      <div className="font-mono-num flex items-center gap-2 text-[10px] text-slate-400">
-                        <span className="uppercase">{asset.asset_category}</span>
+                      <div className="font-mono-num flex items-center gap-2 text-[11px] text-slate-400">
+                        <span>{asset.asset_category}</span>
                         <span className="text-slate-600">·</span>
-                        <span className="text-[#00e5ff]">{sharePct}% del loot</span>
+                        <span className="text-[#00e5ff]">{sharePct}% del total</span>
                       </div>
                     </div>
                   </div>
@@ -150,6 +148,7 @@ export default function AssetsPanel({
                           if (e.key === 'Enter') commitEdit(asset.id)
                           if (e.key === 'Escape') setEditingId(null)
                         }}
+                        aria-label={`Editar valor de ${asset.name}`}
                         className="font-mono-num w-24 rounded-lg border border-[#00ff9d]/50 bg-[#0b0d12] px-2 py-1 text-right text-xs font-bold text-white outline-none"
                       />
                       <button
@@ -174,11 +173,11 @@ export default function AssetsPanel({
                       <span className="font-mono-num text-sm font-bold text-[#00ff9d]">
                         {formatUsd(valueNum)}
                       </span>
-                      <div className="flex items-center gap-1 opacity-70 transition group-hover:opacity-100">
+                      <div className="flex items-center gap-1 opacity-75 transition group-hover:opacity-100">
                         <button
                           type="button"
                           onClick={() => startEdit(asset)}
-                          title="Editar valor USD"
+                          title="Editar valuación"
                           className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-[#00e5ff]"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -186,7 +185,7 @@ export default function AssetsPanel({
                         <button
                           type="button"
                           onClick={() => onDeleteAsset(asset.id)}
-                          title="Eliminar activo"
+                          title="Quitar activo"
                           className="cursor-pointer rounded-md p-1 text-slate-500 transition hover:bg-[#ff2e55]/15 hover:text-[#ff4d6d]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />

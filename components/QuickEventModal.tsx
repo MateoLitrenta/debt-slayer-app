@@ -1,11 +1,11 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Flame, Gem, PlusCircle, ShieldAlert, TrendingUp, X } from 'lucide-react'
-import { ANT_EXPENSE_PRESETS, INCOME_PRESETS } from '@/lib/rpgLogic'
+import { Package, PlusCircle, Receipt, ShieldAlert, TrendingUp, X } from 'lucide-react'
+import { EXPENSE_PRESETS, INCOME_PRESETS } from '@/lib/rpgLogic'
 import type { DebtRow } from '@/types/database'
 
-export type QuickModalMode = 'income' | 'expense' | 'boss-regen' | 'boss' | 'asset' | null
+export type QuickModalMode = 'income' | 'expense' | 'debt-increase' | 'debt' | 'asset' | null
 
 const ASSET_CATEGORIES = ['Tecnología', 'Hardware', 'Liquidez', 'Inversión', 'Propiedad']
 
@@ -32,14 +32,14 @@ export default function QuickEventModal({
   useEffect(() => {
     if (mode === 'income') {
       setAmount('650')
-      setLabel('MSL Factory (Proyecto web / automatización)')
+      setLabel('MSL Factory (Proyectos web y automatizaciones)')
     } else if (mode === 'expense') {
       setAmount('24')
       setLabel('Delivery: Burger Couple (Hamburguesas dobles)')
-    } else if (mode === 'boss-regen') {
+    } else if (mode === 'debt-increase') {
       setAmount('150')
       setLabel('Nuevo consumo / interés')
-    } else if (mode === 'boss') {
+    } else if (mode === 'debt') {
       setAmount('1200')
       setLabel('')
     } else if (mode === 'asset') {
@@ -64,70 +64,70 @@ export default function QuickEventModal({
 
   const config = {
     income: {
-      title: 'Registrar Ingreso (Cash Flow)',
-      subtitle: 'SUMA AL NET WORTH EXACTO // +XP',
+      title: 'Registrar ingreso',
+      subtitle: 'Flujo de dinero entrante · Suma al patrimonio neto',
       icon: TrendingUp,
       accent: 'text-[#00e5ff]',
       iconBox: 'border-[#00e5ff]/40 bg-[#00e5ff]/10 text-[#00e5ff]',
-      amountLabel: 'Monto del ingreso (USD)',
-      textLabel: 'Fuente del ingreso',
+      amountLabel: 'Importe del ingreso (USD)',
+      textLabel: 'Origen del ingreso',
       textPlaceholder: "Ej: St. Brendan's College, MSL Factory, Taykay, Zéilo...",
-      buttonText: 'Acreditar Ingreso (+XP)',
+      buttonText: 'Confirmar ingreso',
       buttonClass:
         'border border-[#00e5ff]/70 bg-[#00e5ff]/15 text-[#00e5ff] hover:bg-[#00e5ff]/25 shadow-[0_0_20px_rgba(0,229,255,0.22)]',
     },
     expense: {
-      title: 'Registrar Gasto Hormiga (Daño HP)',
-      subtitle: 'RESTA NET WORTH Y BAJA HP DE CHICHA',
+      title: 'Registrar gasto',
+      subtitle: 'Descuenta del saldo disponible e impacta salud financiera',
       icon: ShieldAlert,
       accent: 'text-[#ff4d6d]',
       iconBox: 'border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff4d6d]',
-      amountLabel: 'Monto del gasto (USD)',
-      textLabel: 'Concepto del daño',
+      amountLabel: 'Importe del gasto (USD)',
+      textLabel: 'Concepto del gasto',
       textPlaceholder: 'Ej: Burger Couple, Sushi Crunch, Mi Gusto, Rappi...',
-      buttonText: 'Registrar Daño Recibido',
-      buttonClass: 'btn-crimson-execute',
+      buttonText: 'Confirmar gasto',
+      buttonClass: 'btn-crimson-confirm',
     },
-    'boss-regen': {
-      title: `Subir HP de ${targetDebt?.name || 'Jefe'}`,
-      subtitle: 'INVOLUCIÓN POR NUEVO GASTO // DAÑA A CHICHA',
-      icon: Flame,
+    'debt-increase': {
+      title: `Sumar cargo a ${targetDebt?.name || 'deuda'}`,
+      subtitle: 'Incrementa el saldo pendiente de esta deuda',
+      icon: Receipt,
       accent: 'text-[#ff4d6d]',
       iconBox: 'border-[#ff2e55]/45 bg-[#ff2e55]/15 text-[#ff4d6d]',
-      amountLabel: 'Aumento de deuda en USD (+HP)',
-      textLabel: 'Motivo del aumento',
-      textPlaceholder: 'Ej: Consumo tarjeta, intereses...',
-      buttonText: 'Aplicar Involución (+HP)',
-      buttonClass: 'btn-crimson-execute',
+      amountLabel: 'Importe a sumar (USD)',
+      textLabel: 'Motivo del cargo',
+      textPlaceholder: 'Ej: Nuevo consumo, cuotas, intereses...',
+      buttonText: 'Sumar cargo',
+      buttonClass: 'btn-crimson-confirm',
     },
-    boss: {
-      title: 'Invocar Nuevo Jefe (Deuda)',
-      subtitle: 'NUEVO PASIVO EN USD // TABLA DEBTS',
+    debt: {
+      title: 'Nueva deuda',
+      subtitle: 'Registrar un nuevo compromiso financiero en USD',
       icon: PlusCircle,
       accent: 'text-amber-300',
       iconBox: 'border-amber-400/40 bg-amber-400/10 text-amber-300',
       amountLabel: 'Monto total de la deuda (USD)',
-      textLabel: 'Nombre de la deuda / Jefe',
-      textPlaceholder: 'Ej: Tarjeta Mastercard, Préstamo Auto...',
-      buttonText: 'Añadir Jefe',
-      buttonClass: 'btn-crimson-execute',
+      textLabel: 'Nombre de la deuda',
+      textPlaceholder: 'Ej: Tarjeta Mastercard, Préstamo personal...',
+      buttonText: 'Agregar deuda',
+      buttonClass: 'btn-crimson-confirm',
     },
     asset: {
-      title: 'Agregar Loot (Nuevo Activo)',
-      subtitle: 'MACBOOK M5 PRO · PC WINDOWS · EPSON ECOTANK',
-      icon: Gem,
+      title: 'Agregar activo',
+      subtitle: 'Bienes, equipamiento, liquidez o inversiones (USD)',
+      icon: Package,
       accent: 'text-[#00ff9d]',
       iconBox: 'border-[#00ff9d]/40 bg-[#00ff9d]/10 text-[#00ff9d]',
-      amountLabel: 'Valor estimado en USD',
-      textLabel: 'Nombre del Activo / Loot',
-      textPlaceholder: 'Ej: Epson EcoTank, Monitor 4K, Inversión ETF...',
-      buttonText: 'Agregar Loot (+Net Worth)',
-      buttonClass: 'btn-neon-attack',
+      amountLabel: 'Valor estimado (USD)',
+      textLabel: 'Nombre del activo',
+      textPlaceholder: 'Ej: MacBook Pro M5 Pro, PC Windows, Epson EcoTank...',
+      buttonText: 'Guardar activo',
+      buttonClass: 'btn-neon-primary',
     },
   }[mode]
 
   const Icon = config.icon
-  const isDisabled = numericAmount <= 0 || ((mode === 'boss' || mode === 'asset') && !label.trim())
+  const isDisabled = numericAmount <= 0 || ((mode === 'debt' || mode === 'asset') && !label.trim())
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -155,7 +155,7 @@ export default function QuickEventModal({
               <Icon className="h-5 w-5" />
             </div>
             <div>
-              <div className={`font-mono-num text-[10px] font-semibold uppercase tracking-widest ${config.accent}`}>
+              <div className={`font-mono-num text-[10px] font-semibold uppercase tracking-wider ${config.accent}`}>
                 {config.subtitle}
               </div>
               <h3 className="font-display text-lg font-bold text-white">{config.title}</h3>
@@ -166,15 +166,15 @@ export default function QuickEventModal({
             type="button"
             onClick={onClose}
             className="cursor-pointer rounded-lg border border-white/[0.06] bg-[#12151b] p-1.5 text-slate-400 transition hover:border-white/20 hover:text-white"
+            aria-label="Cerrar ventana"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Presets inside modal for fast selection */}
         {mode === 'expense' && (
           <div className="mt-4 flex flex-wrap gap-1.5">
-            {ANT_EXPENSE_PRESETS.map((p) => (
+            {EXPENSE_PRESETS.map((p) => (
               <button
                 key={p.id}
                 type="button"
@@ -215,7 +215,7 @@ export default function QuickEventModal({
             </label>
             <input
               type="text"
-              autoFocus={mode === 'boss' || mode === 'asset'}
+              autoFocus={mode === 'debt' || mode === 'asset'}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               placeholder={config.textPlaceholder}
@@ -258,7 +258,7 @@ export default function QuickEventModal({
               <input
                 type="text"
                 inputMode="numeric"
-                autoFocus={mode !== 'boss' && mode !== 'asset'}
+                autoFocus={mode !== 'debt' && mode !== 'asset'}
                 value={amount ? Number(amount.replace(/[^\d]/g, '') || 0).toLocaleString('es-AR') : ''}
                 onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ''))}
                 className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-3 pl-14 pr-4 text-xl font-bold text-white outline-none transition focus:border-[#00ff9d]/60"

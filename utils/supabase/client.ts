@@ -12,6 +12,23 @@ export function isSupabaseConfigured(): boolean {
   )
 }
 
+/**
+ * Protege los datos reales de producción cuando la app corre en despliegues
+ * Preview de Vercel o cuando se abre explícitamente en modo sandbox (?sandbox=1).
+ */
+export function isIsolatedPreviewMode(): boolean {
+  if (process.env.NEXT_PUBLIC_VERCEL_ENV === 'preview') return true
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('sandbox') === '1' || params.get('demo') === '1') return true
+    const host = window.location.hostname
+    if (host.endsWith('.vercel.app') && host !== 'debt-slayer-app.vercel.app') {
+      return true
+    }
+  }
+  return false
+}
+
 let browserClient: SupabaseClient | null = null
 
 export function getSupabaseClient(): SupabaseClient | null {

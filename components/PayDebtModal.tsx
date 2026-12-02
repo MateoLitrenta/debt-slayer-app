@@ -1,17 +1,17 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Crosshair, Flame, Skull, Swords, X, Zap } from 'lucide-react'
-import { calculateAttackXp, formatUsd, getDebtRemaining } from '@/lib/rpgLogic'
+import { CheckCircle2, CreditCard, Sparkles, X, Zap } from 'lucide-react'
+import { calculatePaymentXp, formatUsd, getDebtRemaining } from '@/lib/rpgLogic'
 import type { DebtRow } from '@/types/database'
 
-interface AttackModalProps {
+interface PayDebtModalProps {
   debt: DebtRow | null
   onClose: () => void
   onConfirm: (payload: { debtId: string; amount: number; note: string }) => void
 }
 
-export default function AttackModal({ debt, onClose, onConfirm }: AttackModalProps) {
+export default function PayDebtModal({ debt, onClose, onConfirm }: PayDebtModalProps) {
   const [rawAmount, setRawAmount] = useState('')
   const [note, setNote] = useState('')
 
@@ -37,28 +37,28 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
   const remaining = getDebtRemaining(debt)
   const total = Math.max(1, Number(debt.total_amount))
   const numericAmount = Number(String(rawAmount).replace(/[^\d]/g, '')) || 0
-  const effectiveDamage = Math.min(numericAmount, remaining)
-  const projectedRemaining = Math.max(0, remaining - effectiveDamage)
-  const isLethal = effectiveDamage > 0 && projectedRemaining === 0
-  const isCrit = effectiveDamage >= total * 0.25 || isLethal
-  const xpReward = effectiveDamage > 0 ? calculateAttackXp(effectiveDamage) + (isLethal ? 250 : 0) : 0
+  const effectivePayment = Math.min(numericAmount, remaining)
+  const projectedRemaining = Math.max(0, remaining - effectivePayment)
+  const cancelsDebt = effectivePayment > 0 && projectedRemaining === 0
+  const xpProgress =
+    effectivePayment > 0 ? calculatePaymentXp(effectivePayment) + (cancelsDebt ? 250 : 0) : 0
 
-  const currentHpPct = (remaining / total) * 100
-  const projectedHpPct = (projectedRemaining / total) * 100
+  const currentPct = (remaining / total) * 100
+  const projectedPct = (projectedRemaining / total) * 100
 
   const presets = [
     { label: '10%', value: Math.max(10, Math.round((remaining * 0.1) / 10) * 10) },
     { label: '25%', value: Math.max(10, Math.round((remaining * 0.25) / 10) * 10) },
     { label: '50%', value: Math.max(10, Math.round((remaining * 0.5) / 10) * 10) },
-    { label: '100% LETAL', value: remaining, lethal: true },
+    { label: 'Cancelar 100%', value: remaining, full: true },
   ]
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (effectiveDamage <= 0) return
+    if (effectivePayment <= 0) return
     onConfirm({
       debtId: debt.id,
-      amount: effectiveDamage,
+      amount: effectivePayment,
       note,
     })
   }
@@ -76,12 +76,12 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
 
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff4d6d]">
-              <Crosshair className="h-5 w-5" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#00ff9d]/40 bg-[#00ff9d]/12 text-[#00ff9d]">
+              <CreditCard className="h-5 w-5" />
             </div>
             <div>
-              <div className="font-mono-num text-[10px] font-semibold uppercase tracking-widest text-[#ff5c7c]">
-                MODAL DE ATAQUE // REGISTRAR PAGO (USD)
+              <div className="font-mono-num text-[10px] font-semibold uppercase tracking-widest text-[#00ff9d]">
+                Registrar pago de deuda (USD)
               </div>
               <h3 className="font-display text-lg font-bold text-white">{debt.name}</h3>
             </div>
@@ -91,19 +91,19 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
             type="button"
             onClick={onClose}
             className="cursor-pointer rounded-lg border border-white/[0.06] bg-[#12151b] p-1.5 text-slate-400 transition hover:border-white/20 hover:text-white"
-            aria-label="Cerrar modal"
+            aria-label="Cerrar ventana"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Live HP Projection */}
+        {/* Proyección del saldo */}
         <div className="neu-inset mt-5 rounded-xl p-4">
           <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-mono-num text-slate-400">PROYECCIÓN DE HP</span>
+            <span className="font-mono-num text-slate-400">Saldo proyectado</span>
             <span className="font-mono-num font-semibold text-slate-200">
               {formatUsd(remaining)} <span className="text-slate-500">→</span>{' '}
-              <span className={isLethal ? 'text-[#00ff9d]' : 'text-[#ff5c7c]'}>
+              <span className={cancelsDebt ? 'text-[#00ff9d]' : 'text-[#ff5c7c]'}>
                 {formatUsd(projectedRemaining)}
               </span>
             </span>
@@ -112,31 +112,24 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
           <div className="relative h-4 w-full overflow-hidden rounded-md bg-[#090b0f] ring-1 ring-white/[0.06]">
             <div
               className="absolute inset-y-0 left-0 bg-amber-400/50 transition-all duration-300"
-              style={{ width: `${currentHpPct}%` }}
+              style={{ width: `${currentPct}%` }}
             />
             <div
               className="relative h-full bg-gradient-to-r from-[#d9143c] to-[#ff2e55] transition-all duration-300"
-              style={{ width: `${projectedHpPct}%` }}
+              style={{ width: `${projectedPct}%` }}
             />
           </div>
 
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-mono-num flex items-center gap-1 text-[#00ff9d]">
               <Zap className="h-3.5 w-3.5" />
-              Recompensa: <strong>+{xpReward.toLocaleString('es-AR')} XP</strong>
+              Progreso estimado: <strong>+{xpProgress.toLocaleString('es-AR')} experiencia</strong>
             </span>
-            {isLethal ? (
-              <span className="font-mono-num flex items-center gap-1 rounded bg-[#00ff9d]/15 px-2 py-0.5 font-bold text-[#00ff9d]">
-                <Skull className="h-3 w-3" />
-                GOLPE LETAL (+250 XP)
+            {cancelsDebt && (
+              <span className="font-mono-num flex items-center gap-1 rounded bg-[#00ff9d]/15 px-2 py-0.5 text-[11px] font-bold text-[#00ff9d]">
+                <Sparkles className="h-3 w-3" />
+                Cancela el total (+250 exp.)
               </span>
-            ) : isCrit ? (
-              <span className="font-mono-num flex items-center gap-1 rounded bg-amber-400/15 px-2 py-0.5 font-bold text-amber-300">
-                <Flame className="h-3 w-3" />
-                GOLPE CRÍTICO
-              </span>
-            ) : (
-              <span className="font-mono-num text-slate-500">DAÑO ESTÁNDAR</span>
             )}
           </div>
         </div>
@@ -144,17 +137,17 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div>
             <label
-              htmlFor="attack-usd"
+              htmlFor="pay-debt-usd"
               className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
             >
-              Monto pagado en USD
+              Importe pagado (USD)
             </label>
             <div className="relative">
               <span className="font-mono-num pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-base font-bold text-[#00ff9d]">
                 US$
               </span>
               <input
-                id="attack-usd"
+                id="pay-debt-usd"
                 type="text"
                 inputMode="numeric"
                 autoFocus
@@ -169,15 +162,15 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
               />
             </div>
 
-            <div className="mt-2.5 grid grid-cols-4 gap-2">
+            <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
               {presets.map((preset) => (
                 <button
                   key={preset.label}
                   type="button"
                   onClick={() => setRawAmount(String(Math.min(preset.value, remaining)))}
                   className={`font-mono-num cursor-pointer rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
-                    preset.lethal
-                      ? 'border-[#ff2e55]/40 bg-[#ff2e55]/10 text-[#ff6b85] hover:border-[#ff2e55] hover:bg-[#ff2e55]/20'
+                    preset.full
+                      ? 'border-[#00ff9d]/40 bg-[#00ff9d]/10 text-[#00ff9d] hover:border-[#00ff9d] hover:bg-[#00ff9d]/20'
                       : 'border-white/[0.08] bg-[#14171f] text-slate-300 hover:border-[#00e5ff]/50 hover:text-[#00e5ff]'
                   }`}
                 >
@@ -189,13 +182,13 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
 
           <div>
             <label
-              htmlFor="attack-note"
+              htmlFor="pay-debt-note"
               className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
             >
-              Nota de combate (Opcional)
+              Nota del pago (opcional)
             </label>
             <input
-              id="attack-note"
+              id="pay-debt-note"
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
@@ -214,11 +207,11 @@ export default function AttackModal({ debt, onClose, onConfirm }: AttackModalPro
             </button>
             <button
               type="submit"
-              disabled={effectiveDamage <= 0}
-              className="btn-crimson-execute flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold tracking-wide sm:flex-none sm:min-w-[200px]"
+              disabled={effectivePayment <= 0}
+              className="btn-crimson-confirm flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold tracking-wide sm:flex-none sm:min-w-[200px]"
             >
-              <Swords className="h-4 w-4" />
-              <span>Ejecutar golpe</span>
+              <CheckCircle2 className="h-4 w-4" />
+              <span>Confirmar pago</span>
             </button>
           </div>
         </form>

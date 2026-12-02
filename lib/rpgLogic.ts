@@ -1,3 +1,4 @@
+import type { ChichaState } from '@/components/chicha/types'
 import type {
   AssetRow,
   DashboardSnapshot,
@@ -32,7 +33,7 @@ export const INCOME_PRESETS: IncomePreset[] = [
     id: 'inc-msl',
     category: 'variable',
     label: 'MSL Factory',
-    subtitle: 'Proyectos web / automatizaciones',
+    subtitle: 'Proyectos web y automatizaciones',
     defaultAmountUsd: 650,
     xpReward: 100,
   },
@@ -48,48 +49,48 @@ export const INCOME_PRESETS: IncomePreset[] = [
     id: 'inc-zeilo',
     category: 'variable',
     label: 'Zéilo',
-    subtitle: 'Ingresos emprendimiento',
+    subtitle: 'Ingresos de emprendimiento',
     defaultAmountUsd: 250,
     xpReward: 75,
   },
 ]
 
-export interface AntExpensePreset {
+export interface ExpensePreset {
   id: string
   label: string
   detail: string
   amountUsd: number
-  hpDamage: number
+  healthImpact: number
 }
 
-export const ANT_EXPENSE_PRESETS: AntExpensePreset[] = [
+export const EXPENSE_PRESETS: ExpensePreset[] = [
   {
     id: 'exp-burger-couple',
     label: 'Delivery: Burger Couple',
     detail: 'Hamburguesas dobles',
     amountUsd: 24,
-    hpDamage: 8,
+    healthImpact: 8,
   },
   {
     id: 'exp-sushi-crunch',
     label: 'Delivery: Sushi Crunch',
     detail: 'Combo 30 piezas',
     amountUsd: 32,
-    hpDamage: 10,
+    healthImpact: 10,
   },
   {
     id: 'exp-mi-gusto',
     label: 'Delivery: Mi Gusto',
     detail: 'Empanadas',
     amountUsd: 18,
-    hpDamage: 6,
+    healthImpact: 6,
   },
   {
     id: 'exp-rappi-fernet',
     label: 'Antojo nocturno: Fernet con Coca-Cola vía Rappi',
-    detail: 'Daño nocturno Rappi',
+    detail: 'Gasto nocturno Rappi',
     amountUsd: 16,
-    hpDamage: 9,
+    healthImpact: 9,
   },
 ]
 
@@ -100,7 +101,7 @@ export interface HabitPreset {
   detail: string
   xpReward: number
   energyBoost: number
-  hpHeal: number
+  healthBoost: number
   countsAsSportClub: boolean
   icon: 'dumbbell' | 'football' | 'padel' | 'running' | 'cooking'
 }
@@ -113,7 +114,7 @@ export const HABIT_PRESETS: HabitPreset[] = [
     detail: '+1 sesión semanal',
     xpReward: 60,
     energyBoost: 10,
-    hpHeal: 5,
+    healthBoost: 5,
     countsAsSportClub: true,
     icon: 'dumbbell',
   },
@@ -121,10 +122,10 @@ export const HABIT_PRESETS: HabitPreset[] = [
     id: 'habit-altonono',
     label: 'Partido de fútbol en Alto Nono (Pilar)',
     shortLabel: 'Fútbol Alto Nono (Pilar)',
-    detail: 'Cardio + equipo',
+    detail: 'Cardio en equipo',
     xpReward: 75,
     energyBoost: 12,
-    hpHeal: 6,
+    healthBoost: 6,
     countsAsSportClub: false,
     icon: 'football',
   },
@@ -132,10 +133,10 @@ export const HABIT_PRESETS: HabitPreset[] = [
     id: 'habit-champagnat',
     label: 'Pádel / Tenis en Club Champagnat',
     shortLabel: 'Pádel / Tenis Champagnat',
-    detail: 'Agilidad y reflejos',
+    detail: 'Agilidad y foco',
     xpReward: 65,
     energyBoost: 10,
-    hpHeal: 6,
+    healthBoost: 6,
     countsAsSportClub: false,
     icon: 'padel',
   },
@@ -143,10 +144,10 @@ export const HABIT_PRESETS: HabitPreset[] = [
     id: 'habit-running',
     label: 'Running (5km - 10km)',
     shortLabel: 'Running 5km - 10km',
-    detail: 'Resistencia pura',
+    detail: 'Resistencia',
     xpReward: 70,
     energyBoost: 12,
-    hpHeal: 6,
+    healthBoost: 6,
     countsAsSportClub: false,
     icon: 'running',
   },
@@ -154,10 +155,10 @@ export const HABIT_PRESETS: HabitPreset[] = [
     id: 'habit-home-cook',
     label: 'Comida sana / Ahorro: Cocinar pasta o asado en casa',
     shortLabel: 'Cocinar pasta / asado en casa',
-    detail: 'Ahorro + recuperación HP',
+    detail: 'Ahorro y salud financiera',
     xpReward: 50,
     energyBoost: 8,
-    hpHeal: 10,
+    healthBoost: 10,
     countsAsSportClub: false,
     icon: 'cooking',
   },
@@ -169,13 +170,10 @@ export interface LifePhaseMeta {
   name: string
   shortName: string
   thresholdLabel: string
-  clockTag: string
   headline: string
   description: string
   accentHex: string
-  avatarBg: string
   badgeClass: string
-  glowBg: string
 }
 
 export const LIFE_PHASES: Record<'survival' | 'rowing' | 'expansion', LifePhaseMeta> = {
@@ -184,15 +182,12 @@ export const LIFE_PHASES: Record<'survival' | 'rowing' | 'expansion', LifePhaseM
     phaseNumber: 1,
     name: 'Modo Supervivencia',
     shortName: 'Supervivencia',
-    thresholdLabel: 'Net Worth < US$ 0',
-    clockTag: '03:42 AM // HABITACIÓN',
-    headline: 'Patrimonio negativo · Resistencia nocturna',
+    thresholdLabel: 'Patrimonio < US$ 0',
+    headline: 'Patrimonio negativo · Ordenando prioridades',
     description:
-      'Chicha recorta deliverys hormiga, empuja proyectos en MSL Factory y reduce pasivos para cruzar cuanto antes a patrimonio positivo.',
+      'Foco en controlar gastos cotidianos, potenciar ingresos y reducir deudas para cruzar a patrimonio positivo.',
     accentHex: '#ff2e55',
-    avatarBg: 'from-[#ff2e55]/30 via-[#3b121d] to-[#140c10]',
     badgeClass: 'border-[#ff2e55]/45 bg-[#ff2e55]/15 text-[#ff5c7c]',
-    glowBg: 'from-[#ff2e55]/16 via-[#ff6b2b]/6 to-transparent',
   },
   rowing: {
     id: 'rowing',
@@ -200,39 +195,33 @@ export const LIFE_PHASES: Record<'survival' | 'rowing' | 'expansion', LifePhaseM
     name: 'Modo Remando',
     shortName: 'Remando',
     thresholdLabel: 'US$ 0 – US$ 5.000',
-    clockTag: '07:30 AM // SPORTCLUB & BUILD',
-    headline: 'Patrimonio positivo · Entrenando y escalando cash flow',
+    headline: 'Patrimonio positivo · Constancia y crecimiento',
     description:
-      'Chicha cruzó a verde: entrena en SportClub y Alto Nono, suma ingresos de St. Brendan’s + MSL/Taykay/Zéilo y domina sus deudas.',
+      'Patrimonio en verde: flujo de dinero en ascenso, deudas bajo control y activos consolidándose.',
     accentHex: '#00e5ff',
-    avatarBg: 'from-[#00e5ff]/30 via-[#0d2d3d] to-[#0a141c]',
     badgeClass: 'border-[#00e5ff]/45 bg-[#00e5ff]/15 text-[#00e5ff]',
-    glowBg: 'from-[#00e5ff]/16 via-blue-500/6 to-transparent',
   },
   expansion: {
     id: 'expansion',
     phaseNumber: 3,
     name: 'Modo Expansión',
     shortName: 'Expansión',
-    thresholdLabel: 'Net Worth ≥ US$ 5.000',
-    clockTag: '18:15 PM // CLUB CHAMPAGNAT & ASADO',
-    headline: 'Patrimonio en expansión · Asado, pádel y mudanza',
+    thresholdLabel: 'Patrimonio ≥ US$ 5.000',
+    headline: 'Patrimonio en expansión · Próximos objetivos financieros',
     description:
-      'Chicha consolidó un Net Worth sólido en USD: pádel en Champagnat, asado en casa y proyectos propios escalando en libertad.',
+      'Base financiera sólida en USD para proyectar nuevas metas, inversiones y calidad de vida.',
     accentHex: '#00ff9d',
-    avatarBg: 'from-[#00ff9d]/32 via-[#0d3326] to-[#091612]',
     badgeClass: 'border-[#00ff9d]/45 bg-[#00ff9d]/15 text-[#00ff9d]',
-    glowBg: 'from-[#00ff9d]/18 via-[#00e5ff]/8 to-transparent',
   },
 }
 
 export const PLAYER_RANKS = [
-  { minLevel: 1, title: 'CAZADOR NOVATO', code: 'CLASS-I' },
-  { minLevel: 2, title: 'OPERADOR TÁCTICO', code: 'CLASS-II' },
-  { minLevel: 3, title: 'ROMPEDOR DE INTERÉS', code: 'CLASS-III' },
-  { minLevel: 4, title: 'ASESINO DE PASIVOS', code: 'CLASS-IV' },
-  { minLevel: 5, title: 'SEÑOR DE LIQUIDEZ', code: 'CLASS-V' },
-  { minLevel: 7, title: 'LEYENDA SOLVENTE', code: 'APEX' },
+  { minLevel: 1, title: 'ETAPA INICIAL', code: 'NIVEL 01' },
+  { minLevel: 2, title: 'ORDEN FINANCIERO', code: 'NIVEL 02' },
+  { minLevel: 3, title: 'IMPULSO CONSTANTE', code: 'NIVEL 03' },
+  { minLevel: 4, title: 'CONTROL SÓLIDO', code: 'NIVEL 04' },
+  { minLevel: 5, title: 'CRECIMIENTO ACTIVO', code: 'NIVEL 05' },
+  { minLevel: 7, title: 'SOLVENCIA PLENA', code: 'TOP' },
 ]
 
 export function getPlayerRank(level: number) {
@@ -261,7 +250,7 @@ export function applyXpProgression(currentLevel: number, currentXp: number, xpGa
   return { level, xp, leveledUp }
 }
 
-export function calculateAttackXp(amountUsd: number): number {
+export function calculatePaymentXp(amountUsd: number): number {
   return Math.max(25, Math.round(amountUsd * 0.6))
 }
 
@@ -269,10 +258,10 @@ export function getDebtRemaining(debt: DebtRow): number {
   return Math.max(0, Number(debt.total_amount) - Number(debt.paid_amount))
 }
 
-export function getDebtTier(totalAmount: number): 'RAID BOSS' | 'ELITE' | 'MINIBOSS' {
-  if (totalAmount >= 4000) return 'RAID BOSS'
-  if (totalAmount >= 1500) return 'ELITE'
-  return 'MINIBOSS'
+export function getDebtPriority(totalAmount: number): 'ALTA' | 'MEDIA' | 'BAJA' {
+  if (totalAmount >= 4000) return 'ALTA'
+  if (totalAmount >= 1500) return 'MEDIA'
+  return 'BAJA'
 }
 
 export function isIncomeTx(type: string): boolean {
@@ -284,8 +273,8 @@ export function isExpenseTx(type: string): boolean {
 }
 
 /**
- * Fórmula exacta de Net Worth:
- * (Suma de todos los Activos + Ingresos registrados) - (Suma de las Deudas actuales + Gastos registrados)
+ * Fórmula financiera vigente (sin modificar):
+ * Patrimonio neto = (Suma de todos los Activos + Ingresos) - (Suma de las Deudas actuales + Gastos registrados)
  */
 export function computeLifeMetrics(
   assets: AssetRow[],
@@ -303,6 +292,7 @@ export function computeLifeMetrics(
     .filter((tx) => isExpenseTx(tx.type))
     .reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0)
 
+  const availableMoney = Math.round((totalIncome - totalExpenses) * 100) / 100
   const grossPositive = totalAssets + totalIncome
   const grossNegative = totalDebt + totalExpenses
   const netWorth = Math.round((grossPositive - grossNegative) * 100) / 100
@@ -335,6 +325,7 @@ export function computeLifeMetrics(
     totalIncome,
     totalDebt,
     totalExpenses,
+    availableMoney,
     totalInitialDebt,
     grossPositive,
     grossNegative,
@@ -344,6 +335,26 @@ export function computeLifeMetrics(
     amountToNextPhase,
     nextPhaseName,
   }
+}
+
+/**
+ * Deriva el estado visual actual de CHICHA a partir del estado financiero vigente y eventos recientes,
+ * sin alterar reglas financieras.
+ */
+export function deriveChichaState(params: {
+  netWorth: number
+  financialHealth: number
+  recentEvent?: 'positive' | 'warning' | 'levelUp' | null
+}): ChichaState {
+  const { netWorth, financialHealth, recentEvent } = params
+  if (recentEvent === 'levelUp') return 'levelUp'
+  if (recentEvent === 'positive') return 'celebrating'
+  if (recentEvent === 'warning') return 'worried'
+
+  if (financialHealth <= 45) return 'worried'
+  if (netWorth >= EXPANSION_NET_WORTH_USD) return 'happy'
+  if (netWorth < 0) return 'focused'
+  return 'idle'
 }
 
 export function formatUsd(amount: number): string {
@@ -377,6 +388,7 @@ export function formatLogTime(isoString: string): string {
       minute: '2-digit',
       second: '2-digit',
       hour12: false,
+      timeZone: 'America/Argentina/Buenos_Aires',
     })
   } catch {
     return 'SYS'
@@ -428,32 +440,35 @@ export function buildBaselineProgression(
   ]
 }
 
-export function createInitialDemoSnapshot(): DashboardSnapshot {
-  const now = Date.now()
+/**
+ * Datos sintéticos aislados para desarrollo y despliegues Preview (nunca se escriben en producción).
+ * Usa timestamps deterministas para garantizar hidratación SSR/CSR sin discrepancias.
+ */
+export function createSyntheticSandboxSnapshot(): DashboardSnapshot {
   const assets: AssetRow[] = [
     {
-      id: 'asset-macbook',
+      id: 'syn-macbook',
       user_id: DEMO_USER_ID,
       name: 'MacBook Pro M5 Pro',
       value_amount: 3200,
       asset_category: 'Tecnología',
     },
     {
-      id: 'asset-pc',
+      id: 'syn-pc',
       user_id: DEMO_USER_ID,
       name: 'PC Windows',
       value_amount: 1650,
       asset_category: 'Tecnología',
     },
     {
-      id: 'asset-epson',
+      id: 'syn-epson',
       user_id: DEMO_USER_ID,
       name: 'Epson EcoTank',
       value_amount: 320,
       asset_category: 'Hardware',
     },
     {
-      id: 'asset-phone',
+      id: 'syn-phone',
       user_id: DEMO_USER_ID,
       name: 'Smartphone Flagship',
       value_amount: 850,
@@ -463,7 +478,7 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
 
   const debts: DebtRow[] = [
     {
-      id: 'debt-visa',
+      id: 'syn-visa',
       user_id: DEMO_USER_ID,
       name: 'Tarjeta de Crédito Visa',
       total_amount: 3200,
@@ -471,7 +486,7 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
       is_active: true,
     },
     {
-      id: 'debt-loan',
+      id: 'syn-loan',
       user_id: DEMO_USER_ID,
       name: 'Préstamo Personal Banco',
       total_amount: 5300,
@@ -482,44 +497,44 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
 
   const transactions: TransactionRow[] = [
     {
-      id: 'tx-1',
+      id: 'syn-tx-1',
       user_id: DEMO_USER_ID,
       type: 'workout_checkin',
       amount: 60,
-      description: '+60 XP · Sesión de musculación en SportClub (3/4)',
-      created_at: new Date(now - 1000 * 60 * 18).toISOString(),
+      description: '+60 Experiencia · Sesión de musculación en SportClub (3/4)',
+      created_at: '2026-12-01T21:40:00.000-03:00',
     },
     {
-      id: 'tx-2',
+      id: 'syn-tx-2',
       user_id: DEMO_USER_ID,
       type: 'debt_attack',
       amount: 350,
-      description: '-US$ 350 HP a Tarjeta de Crédito Visa (+210 XP)',
-      created_at: new Date(now - 1000 * 60 * 75).toISOString(),
+      description: 'Importe pagado US$ 350 en Tarjeta de Crédito Visa (+210 Experiencia)',
+      created_at: '2026-12-01T20:15:00.000-03:00',
     },
     {
-      id: 'tx-3',
+      id: 'syn-tx-3',
       user_id: DEMO_USER_ID,
       type: 'ant_expense',
       amount: 24,
-      description: '-US$ 24 Daño HP · Delivery: Burger Couple (Hamburguesas dobles)',
-      created_at: new Date(now - 1000 * 60 * 140).toISOString(),
+      description: '-US$ 24 Gasto · Delivery: Burger Couple (Hamburguesas dobles)',
+      created_at: '2026-12-01T19:05:00.000-03:00',
     },
     {
-      id: 'tx-4',
+      id: 'syn-tx-4',
       user_id: DEMO_USER_ID,
       type: 'income_variable',
       amount: 300,
-      description: '+US$ 300 Cash Flow · Taykay (Suscripciones) +85 XP',
-      created_at: new Date(now - 1000 * 60 * 260).toISOString(),
+      description: '+US$ 300 Ingreso · Taykay (Suscripciones recurrentes) +85 Experiencia',
+      created_at: '2026-12-01T16:30:00.000-03:00',
     },
     {
-      id: 'tx-5',
+      id: 'syn-tx-5',
       user_id: DEMO_USER_ID,
       type: 'system',
       amount: 0,
-      description: 'LIFE RPG PERSONALIZADO // CHICHA ONLINE',
-      created_at: new Date(now - 1000 * 60 * 360).toISOString(),
+      description: 'Entorno sintético activo · Los movimientos de prueba no modifican producción',
+      created_at: '2026-12-01T15:00:00.000-03:00',
     },
   ]
 
@@ -528,7 +543,7 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
   return {
     profile: {
       id: DEMO_USER_ID,
-      username: 'Chicha',
+      username: 'CHICHA',
       current_level: 1,
       current_xp: 250,
       net_worth: metrics.netWorth,
@@ -536,7 +551,7 @@ export function createInitialDemoSnapshot(): DashboardSnapshot {
     assets,
     debts,
     physical: {
-      id: 'phys-chicha',
+      id: 'syn-phys',
       user_id: DEMO_USER_ID,
       weight_kg: 82.4,
       target_weight_kg: 76.0,
