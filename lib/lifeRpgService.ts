@@ -1,31 +1,69 @@
-import { getSupabaseClient } from '@/utils/supabase/client'
+import { getSupabaseClient, isIsolatedPreviewMode } from '@/utils/supabase/client'
 import type {
   AssetRow,
+  CurrencyCode,
   DashboardSnapshot,
+  DebtCategory,
   DebtRow,
+  FinancialSnapshotRow,
   PhysicalStatsRow,
   ProfileRow,
   TransactionRow,
   TransactionType,
 } from '@/types/database'
-import { buildBaselineProgression, computeLifeMetrics } from '@/lib/rpgLogic'
+import {
+  DEFAULT_USD_ARS_RATE,
+  buildRealProgression,
+  computeLifeMetrics,
+  getBuenosAiresDateIso,
+  getBuenosAiresYearMonth,
+} from '@/lib/rpgLogic'
+
+function getAuthorizedProductionClient() {
+  if (isIsolatedPreviewMode()) return null
+  return getSupabaseClient()
+}
 
 export async function fetchSupabaseDashboard(userId: string): Promise<DashboardSnapshot> {
-  const client = getSupabaseClient()
-  if (!client) throw new Error('Supabase no configurado')
+  const client = getAuthorizedProductionClient()
+  if (!client) throw new Error('Supabase no configurado o modo Preview aislado')
 
-  const [profileRes, debtsRes, assetsRes, physRes, txRes] = await Promise.all([
-    client.from('profiles').select('*').eq('id', userId).maybeSingle(),
-    client.from('debts').select('*').eq('user_id', userId).order('total_amount', { ascending: false }),
-    client.from('assets').select('*').eq('user_id', userId).order('value_amount', { ascending: false }),
-    client.from('physical_stats').select('*').eq('user_id', userId).maybeSingle(),
-    client
-      .from('transactions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(80),
-  ])
+  // Inicio del mes calendario actual en horario de Buenos Aires (UTC-3) para flujo mensual SIN límite de 80 filas
+  const currentYearMonth = getBuenosAiresYearMonth(new Date())
+  const monthStartIso = `${currentYearMonth}-01T00:00:00-03:00`
+
+  const [profileRes, debtsRes, assetsRes, physRes, recentTxRes, monthTxRes, snapshotsRes] =
+    await Promise.all([
+      client.from('profiles').select('*').eq('id', userId).maybeSingle(),
+      client
+        .from('debts')
+        .select('*')
+        .eq('user_id', userId)
+        .order('total_amount', { ascending: false }),
+      client
+        .from('assets')
+        .select('*')
+        .eq('user_id', userId)
+        .order('value_amount', { ascending: false }),
+      client.from('physical_stats').select('*').eq('user_id', userId).maybeSingle(),
+      client
+        .from('transactions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(80),
+      client
+        .from('transactions')
+        .select('*')
+        .eq('user_id', userId)
+        .gte('created_at', monthStartIso)
+        .order('created_at', { ascending: false }),
+      client
+        .from('financial_snapshots')
+        .select('*')
+        .eq('user_id', userId)
+        .order('snapshot_date', { ascending: true }),
+    ])
 
   let profile = profileRes.data as ProfileRow | null
   if (!profile) {
@@ -42,6 +80,13 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       .single()
     if (createProfileErr) throw createProfileErr
     profile = createdProfile as ProfileRow
+  }
+
+  const normalizedProfile: ProfileRow = {
+    ...profile,
+    bank_balance_usd: Number(profile.bank_balance_usd ?? 0),
+    cash_balance_usd: Number(profile.cash_balance_usd ?? 0),
+    usd_ars_rate: Number(profile.usd_ars_rate ?? DEFAULT_USD_ARS_RATE),
   }
 
   let physical = physRes.data as PhysicalStatsRow | null
@@ -62,46 +107,123 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
 
   const debts = (debtsRes.data ?? []) as DebtRow[]
   const assets = (assetsRes.data ?? []) as AssetRow[]
-  const transactions = (txRes.data ?? []) as TransactionRow[]
-  const metrics = computeLifeMetrics(assets, debts, transactions)
+  const transactions = (recentTxRes.data ?? []) as TransactionRow[]
+  const monthlyTransactions = (monthTxRes.data ?? transactions) as TransactionRow[]
+  // Tolerante si la tabla financial_snapshots aún no se aplicó mediante migración 002
+  const snapshots = snapshotsRes.error ? [] : ((snapshotsRes.data ?? []) as FinancialSnapshotRow[])
+
+  const metrics = computeLifeMetrics(assets, debts, monthlyTransactions, {
+    bankBalanceUsd: normalizedProfile.bank_balance_usd,
+    cashBalanceUsd: normalizedProfile.cash_balance_usd,
+  })
 
   return {
-    profile: { ...profile, net_worth: metrics.netWorth },
+    profile: { ...normalizedProfile, net_worth: metrics.netWorth },
     debts,
     assets,
     physical,
     transactions,
-    progression: buildBaselineProgression(metrics.grossPositive, metrics.grossNegative),
+    monthlyTransactions,
+    snapshots,
+    progression: buildRealProgression(snapshots, {
+      liquidityUsd: metrics.totalLiquidity,
+      assetsUsd: metrics.totalAssets,
+      debtsUsd: metrics.totalDebt,
+      netWorthUsd: metrics.netWorth,
+    }),
   }
 }
 
 export async function syncProfileProgress(
   userId: string,
-  patch: Pick<ProfileRow, 'current_level' | 'current_xp' | 'net_worth'>,
+  patch: Partial<
+    Pick<
+      ProfileRow,
+      'current_level' | 'current_xp' | 'net_worth' | 'bank_balance_usd' | 'cash_balance_usd' | 'usd_ars_rate'
+    >
+  >,
 ) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('profiles').update(patch).eq('id', userId)
-  if (error) throw error
+  if (error) {
+    // Fallback limpio si las columnas de migración 002 aún no existen en el esquema remoto
+    const basePatch = {
+      ...(patch.current_level !== undefined ? { current_level: patch.current_level } : {}),
+      ...(patch.current_xp !== undefined ? { current_xp: patch.current_xp } : {}),
+      ...(patch.net_worth !== undefined ? { net_worth: patch.net_worth } : {}),
+    }
+    const { error: fallbackErr } = await client.from('profiles').update(basePatch).eq('id', userId)
+    if (fallbackErr) throw fallbackErr
+  }
+}
+
+export async function upsertDailyFinancialSnapshot(
+  userId: string,
+  snapshot: {
+    liquidityUsd: number
+    assetsUsd: number
+    debtsUsd: number
+    netWorthUsd: number
+  },
+) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const snapshotDate = getBuenosAiresDateIso(new Date())
+  const { error } = await client.from('financial_snapshots').upsert(
+    {
+      user_id: userId,
+      snapshot_date: snapshotDate,
+      liquidity_usd: snapshot.liquidityUsd,
+      assets_usd: snapshot.assetsUsd,
+      debts_usd: snapshot.debtsUsd,
+      net_worth_usd: snapshot.netWorthUsd,
+    },
+    { onConflict: 'user_id,snapshot_date' },
+  )
+  // No interrumpir el flujo si la tabla financial_snapshots aún no fue migrada
+  if (error && !error.message.includes('financial_snapshots')) {
+    console.error('Error guardando snapshot diario:', error)
+  }
 }
 
 export async function insertTransactionRow(
   userId: string,
-  payload: { type: TransactionType; amount: number; description: string },
+  payload: {
+    type: TransactionType
+    amount: number
+    description: string
+    currency?: CurrencyCode
+    original_amount?: number
+    payment_source?: string
+  },
 ): Promise<TransactionRow | null> {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return null
-  const { data, error } = await client
-    .from('transactions')
-    .insert({
-      user_id: userId,
-      type: payload.type,
-      amount: payload.amount,
-      description: payload.description,
-    })
-    .select('*')
-    .single()
-  if (error) throw error
+  const fullRow = {
+    user_id: userId,
+    type: payload.type,
+    amount: payload.amount,
+    description: payload.description,
+    ...(payload.currency ? { currency: payload.currency } : {}),
+    ...(payload.original_amount !== undefined ? { original_amount: payload.original_amount } : {}),
+    ...(payload.payment_source ? { payment_source: payload.payment_source } : {}),
+  }
+  const { data, error } = await client.from('transactions').insert(fullRow).select('*').single()
+  if (error) {
+    const { data: fallbackData, error: fallbackErr } = await client
+      .from('transactions')
+      .insert({
+        user_id: userId,
+        type: payload.type,
+        amount: payload.amount,
+        description: payload.description,
+      })
+      .select('*')
+      .single()
+    if (fallbackErr) throw fallbackErr
+    return fallbackData as TransactionRow
+  }
   return data as TransactionRow
 }
 
@@ -109,7 +231,7 @@ export async function updateDebtRow(
   debtId: string,
   patch: Partial<Pick<DebtRow, 'paid_amount' | 'total_amount' | 'is_active'>>,
 ) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('debts').update(patch).eq('id', debtId)
   if (error) throw error
@@ -117,9 +239,15 @@ export async function updateDebtRow(
 
 export async function insertDebtRow(
   userId: string,
-  payload: { name: string; total_amount: number },
+  payload: {
+    name: string
+    total_amount: number
+    debt_category?: DebtCategory
+    currency?: CurrencyCode
+    original_amount?: number
+  },
 ): Promise<DebtRow | null> {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('debts')
@@ -129,18 +257,41 @@ export async function insertDebtRow(
       total_amount: payload.total_amount,
       paid_amount: 0,
       is_active: true,
+      ...(payload.debt_category ? { debt_category: payload.debt_category } : {}),
+      ...(payload.currency ? { currency: payload.currency } : {}),
+      ...(payload.original_amount !== undefined ? { original_amount: payload.original_amount } : {}),
     })
     .select('*')
     .single()
-  if (error) throw error
+  if (error) {
+    const { data: fallbackData, error: fallbackErr } = await client
+      .from('debts')
+      .insert({
+        user_id: userId,
+        name: payload.name,
+        total_amount: payload.total_amount,
+        paid_amount: 0,
+        is_active: true,
+      })
+      .select('*')
+      .single()
+    if (fallbackErr) throw fallbackErr
+    return fallbackData as DebtRow
+  }
   return data as DebtRow
 }
 
 export async function insertAssetRow(
   userId: string,
-  payload: { name: string; value_amount: number; asset_category: string },
+  payload: {
+    name: string
+    value_amount: number
+    asset_category: string
+    currency?: CurrencyCode
+    original_amount?: number
+  },
 ): Promise<AssetRow | null> {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('assets')
@@ -149,15 +300,30 @@ export async function insertAssetRow(
       name: payload.name,
       value_amount: payload.value_amount,
       asset_category: payload.asset_category,
+      ...(payload.currency ? { currency: payload.currency } : {}),
+      ...(payload.original_amount !== undefined ? { original_amount: payload.original_amount } : {}),
     })
     .select('*')
     .single()
-  if (error) throw error
+  if (error) {
+    const { data: fallbackData, error: fallbackErr } = await client
+      .from('assets')
+      .insert({
+        user_id: userId,
+        name: payload.name,
+        value_amount: payload.value_amount,
+        asset_category: payload.asset_category,
+      })
+      .select('*')
+      .single()
+    if (fallbackErr) throw fallbackErr
+    return fallbackData as AssetRow
+  }
   return data as AssetRow
 }
 
 export async function updateAssetRow(assetId: string, valueAmount: number) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client
     .from('assets')
@@ -167,17 +333,452 @@ export async function updateAssetRow(assetId: string, valueAmount: number) {
 }
 
 export async function deleteAssetRow(assetId: string) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('assets').delete().eq('id', assetId)
   if (error) throw error
+}
+
+export function createClientTxId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return `${prefix}-${rand}`
+}
+
+function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false
+  return (
+    error.code === 'PGRST202' ||
+    error.code === '42883' ||
+    Boolean(error.message?.includes('Could not find the function'))
+  )
+}
+
+export async function persistInitialBalancesAtomic(
+  userId: string,
+  payload: {
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    usdArsRate: number
+    totalAssets: number
+    totalDebt: number
+    netWorth: number
+    description: string
+    clientTxId: string
+  },
+): Promise<{ atomic: boolean; duplicate: boolean }> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return { atomic: false, duplicate: false }
+
+  const snapshotDate = getBuenosAiresDateIso(new Date())
+  const { data, error } = await client.rpc('mvp_set_initial_balances', {
+    p_user_id: userId,
+    p_bank_usd: payload.bankBalanceUsd,
+    p_cash_usd: payload.cashBalanceUsd,
+    p_usd_ars_rate: payload.usdArsRate,
+    p_total_assets: payload.totalAssets,
+    p_total_debt: payload.totalDebt,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+
+  if (!error) {
+    const res = data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(error)) throw error
+
+  // Fallback solo si 002a aún no fue aplicada en la base remota
+  await Promise.all([
+    syncProfileProgress(userId, {
+      bank_balance_usd: payload.bankBalanceUsd,
+      cash_balance_usd: payload.cashBalanceUsd,
+      usd_ars_rate: payload.usdArsRate,
+      net_worth: payload.netWorth,
+    }),
+    insertTransactionRow(userId, {
+      type: 'initial_balance',
+      amount: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      description: payload.description,
+      currency: 'USD',
+    }),
+    upsertDailyFinancialSnapshot(userId, {
+      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      assetsUsd: payload.totalAssets,
+      debtsUsd: payload.totalDebt,
+      netWorthUsd: payload.netWorth,
+    }),
+  ])
+  return { atomic: false, duplicate: false }
+}
+
+export async function persistIncomeAtomic(
+  userId: string,
+  payload: {
+    account: 'bank' | 'cash'
+    amountUsd: number
+    txType: TransactionType
+    nextLevel: number
+    nextXp: number
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    totalAssets: number
+    totalDebt: number
+    netWorth: number
+    description: string
+    currency: CurrencyCode
+    originalAmount: number
+    clientTxId: string
+  },
+): Promise<{ atomic: boolean; duplicate: boolean }> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return { atomic: false, duplicate: false }
+
+  const snapshotDate = getBuenosAiresDateIso(new Date())
+  const { data, error } = await client.rpc('mvp_record_income', {
+    p_user_id: userId,
+    p_account: payload.account,
+    p_amount_usd: payload.amountUsd,
+    p_tx_type: payload.txType,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_total_assets: payload.totalAssets,
+    p_total_debt: payload.totalDebt,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_client_tx_id: payload.clientTxId,
+  })
+
+  if (!error) {
+    const res = data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(error)) throw error
+
+  await Promise.all([
+    insertTransactionRow(userId, {
+      type: payload.txType,
+      amount: payload.amountUsd,
+      description: payload.description,
+      currency: payload.currency,
+      original_amount: payload.originalAmount,
+      payment_source: payload.account,
+    }),
+    syncProfileProgress(userId, {
+      current_level: payload.nextLevel,
+      current_xp: payload.nextXp,
+      bank_balance_usd: payload.bankBalanceUsd,
+      cash_balance_usd: payload.cashBalanceUsd,
+      net_worth: payload.netWorth,
+    }),
+    upsertDailyFinancialSnapshot(userId, {
+      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      assetsUsd: payload.totalAssets,
+      debtsUsd: payload.totalDebt,
+      netWorthUsd: payload.netWorth,
+    }),
+  ])
+  return { atomic: false, duplicate: false }
+}
+
+export async function persistExpenseAtomic(
+  userId: string,
+  payload: {
+    source: 'bank' | 'cash' | 'card'
+    cardDebtId?: string
+    cardNextTotal?: number
+    amountUsd: number
+    txType: TransactionType
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    totalAssets: number
+    totalDebt: number
+    netWorth: number
+    description: string
+    currency: CurrencyCode
+    originalAmount: number
+    clientTxId: string
+  },
+): Promise<{ atomic: boolean; duplicate: boolean }> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return { atomic: false, duplicate: false }
+
+  const snapshotDate = getBuenosAiresDateIso(new Date())
+  const { data, error } = await client.rpc('mvp_record_expense', {
+    p_user_id: userId,
+    p_source: payload.source,
+    p_card_debt_id: payload.cardDebtId ?? null,
+    p_amount_usd: payload.amountUsd,
+    p_tx_type: payload.txType,
+    p_total_assets: payload.totalAssets,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_client_tx_id: payload.clientTxId,
+  })
+
+  if (!error) {
+    const res = data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(error)) throw error
+
+  const ops: Array<Promise<unknown>> = [
+    insertTransactionRow(userId, {
+      type: payload.txType,
+      amount: payload.amountUsd,
+      description: payload.description,
+      currency: payload.currency,
+      original_amount: payload.originalAmount,
+      payment_source: payload.source,
+    }),
+    syncProfileProgress(userId, {
+      bank_balance_usd: payload.bankBalanceUsd,
+      cash_balance_usd: payload.cashBalanceUsd,
+      net_worth: payload.netWorth,
+    }),
+    upsertDailyFinancialSnapshot(userId, {
+      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      assetsUsd: payload.totalAssets,
+      debtsUsd: payload.totalDebt,
+      netWorthUsd: payload.netWorth,
+    }),
+  ]
+  if (payload.source === 'card' && payload.cardDebtId && payload.cardNextTotal !== undefined) {
+    ops.push(updateDebtRow(payload.cardDebtId, { total_amount: payload.cardNextTotal, is_active: true }))
+  }
+  await Promise.all(ops)
+  return { atomic: false, duplicate: false }
+}
+
+export async function persistDebtPaymentAtomic(
+  userId: string,
+  payload: {
+    debtId: string
+    source: 'bank' | 'cash' | 'external'
+    amountUsd: number
+    nextPaidAmount: number
+    debtIsActive: boolean
+    nextLevel: number
+    nextXp: number
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    totalAssets: number
+    totalDebt: number
+    netWorth: number
+    description: string
+    clientTxId: string
+  },
+): Promise<{ atomic: boolean; duplicate: boolean }> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return { atomic: false, duplicate: false }
+
+  const snapshotDate = getBuenosAiresDateIso(new Date())
+  const { data, error } = await client.rpc('mvp_record_debt_payment', {
+    p_user_id: userId,
+    p_debt_id: payload.debtId,
+    p_source: payload.source,
+    p_amount_usd: payload.amountUsd,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_total_assets: payload.totalAssets,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+
+  if (!error) {
+    const res = data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(error)) throw error
+
+  await Promise.all([
+    updateDebtRow(payload.debtId, {
+      paid_amount: payload.nextPaidAmount,
+      is_active: payload.debtIsActive,
+    }),
+    syncProfileProgress(userId, {
+      current_level: payload.nextLevel,
+      current_xp: payload.nextXp,
+      bank_balance_usd: payload.bankBalanceUsd,
+      cash_balance_usd: payload.cashBalanceUsd,
+      net_worth: payload.netWorth,
+    }),
+    insertTransactionRow(userId, {
+      type: 'debt_attack',
+      amount: payload.amountUsd,
+      description: payload.description,
+      currency: 'USD',
+      original_amount: payload.amountUsd,
+      payment_source: payload.source,
+    }),
+    upsertDailyFinancialSnapshot(userId, {
+      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      assetsUsd: payload.totalAssets,
+      debtsUsd: payload.totalDebt,
+      netWorthUsd: payload.netWorth,
+    }),
+  ])
+  return { atomic: false, duplicate: false }
+}
+
+export async function persistAssetAdditionAtomic(
+  userId: string,
+  payload: {
+    name: string
+    valueUsd: number
+    category: string
+    currency: CurrencyCode
+    originalAmount: number
+    funding: 'initial' | 'bank' | 'cash'
+    nextLevel: number
+    nextXp: number
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    totalAssets: number
+    totalDebt: number
+    netWorth: number
+    description: string
+    clientTxId: string
+  },
+): Promise<{ atomic: boolean; duplicate: boolean; assetId?: string }> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return { atomic: false, duplicate: false }
+
+  const snapshotDate = getBuenosAiresDateIso(new Date())
+  const { data, error } = await client.rpc('mvp_record_asset_addition', {
+    p_user_id: userId,
+    p_name: payload.name,
+    p_value_usd: payload.valueUsd,
+    p_category: payload.category,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_funding: payload.funding,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+
+  if (!error) {
+    const res = data as { duplicate?: boolean; asset_id?: string } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate), assetId: res?.asset_id }
+  }
+  if (!isMissingRpcError(error)) throw error
+
+  const inserted = await insertAssetRow(userId, {
+    name: payload.name,
+    value_amount: payload.valueUsd,
+    asset_category: payload.category,
+    currency: payload.currency,
+    original_amount: payload.originalAmount,
+  })
+  await Promise.all([
+    syncProfileProgress(userId, {
+      current_level: payload.nextLevel,
+      current_xp: payload.nextXp,
+      bank_balance_usd: payload.bankBalanceUsd,
+      cash_balance_usd: payload.cashBalanceUsd,
+      net_worth: payload.netWorth,
+    }),
+    insertTransactionRow(userId, {
+      type: 'asset_added',
+      amount: payload.valueUsd,
+      description: payload.description,
+      currency: payload.currency,
+      original_amount: payload.originalAmount,
+      payment_source: payload.funding,
+    }),
+    upsertDailyFinancialSnapshot(userId, {
+      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      assetsUsd: payload.totalAssets,
+      debtsUsd: payload.totalDebt,
+      netWorthUsd: payload.netWorth,
+    }),
+  ])
+  return { atomic: false, duplicate: false, assetId: inserted?.id }
+}
+
+export async function persistDebtCreationAtomic(
+  userId: string,
+  payload: {
+    name: string
+    totalUsd: number
+    debtCategory: DebtCategory
+    currency: CurrencyCode
+    originalAmount: number
+    txType: TransactionType
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    totalAssets: number
+    totalDebt: number
+    netWorth: number
+    description: string
+    clientTxId: string
+  },
+): Promise<{ atomic: boolean; duplicate: boolean; debtId?: string }> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return { atomic: false, duplicate: false }
+
+  const snapshotDate = getBuenosAiresDateIso(new Date())
+  const { data, error } = await client.rpc('mvp_record_debt_creation', {
+    p_user_id: userId,
+    p_name: payload.name,
+    p_total_usd: payload.totalUsd,
+    p_debt_category: payload.debtCategory,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_tx_type: payload.txType,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+
+  if (!error) {
+    const res = data as { duplicate?: boolean; debt_id?: string } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate), debtId: res?.debt_id }
+  }
+  if (!isMissingRpcError(error)) throw error
+
+  const inserted = await insertDebtRow(userId, {
+    name: payload.name,
+    total_amount: payload.totalUsd,
+    debt_category: payload.debtCategory,
+    currency: payload.currency,
+    original_amount: payload.originalAmount,
+  })
+  await Promise.all([
+    syncProfileProgress(userId, { net_worth: payload.netWorth }),
+    insertTransactionRow(userId, {
+      type: payload.txType,
+      amount: payload.totalUsd,
+      description: payload.description,
+      currency: payload.currency,
+      original_amount: payload.originalAmount,
+    }),
+    upsertDailyFinancialSnapshot(userId, {
+      liquidityUsd: Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      assetsUsd: payload.totalAssets,
+      debtsUsd: payload.totalDebt,
+      netWorthUsd: payload.netWorth,
+    }),
+  ])
+  return { atomic: false, duplicate: false, debtId: inserted?.id }
 }
 
 export async function updatePhysicalStatsRow(
   physicalId: string,
   patch: Partial<Pick<PhysicalStatsRow, 'weight_kg' | 'target_weight_kg' | 'sportclub_sessions_week'>>,
 ) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('physical_stats').update(patch).eq('id', physicalId)
   if (error) throw error

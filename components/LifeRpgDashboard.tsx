@@ -1,91 +1,139 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  CheckCircle2,
+  CreditCard,
   Dumbbell,
+  FlaskConical,
+  Loader2,
+  ShieldAlert,
   ShieldCheck,
-  Skull,
   Sparkles,
-  Swords,
-  Trophy,
+  TrendingUp,
 } from 'lucide-react'
 import AssetsPanel from '@/components/AssetsPanel'
-import AttackModal from '@/components/AttackModal'
-import BattleLog from '@/components/BattleLog'
-import BossCard from '@/components/BossCard'
+import AuthGatePanel from '@/components/AuthGatePanel'
 import CashFlowDeck from '@/components/CashFlowDeck'
+import DebtCard from '@/components/DebtCard'
 import HeroSection from '@/components/HeroSection'
+import InitialSetupModal from '@/components/InitialSetupModal'
+import MovementLog from '@/components/MovementLog'
+import PayDebtModal from '@/components/PayDebtModal'
 import PhysicalStatusPanel from '@/components/PhysicalStatusPanel'
 import ProgressionChart from '@/components/ProgressionChart'
-import QuickEventModal, { type QuickModalMode } from '@/components/QuickEventModal'
+import QuickEventModal, {
+  type QuickEventPayload,
+  type QuickModalMode,
+} from '@/components/QuickEventModal'
 import TopBar from '@/components/TopBar'
+import type { ChichaState } from '@/components/chicha/types'
 import {
+  canPersistFinancialChange,
+  isStrictSupabaseAuthEnabled,
+  validateOwnerSession,
+} from '@/lib/authGuard'
+import {
+  createClientTxId,
   deleteAssetRow,
   fetchSupabaseDashboard,
-  insertAssetRow,
-  insertDebtRow,
   insertTransactionRow,
+  persistAssetAdditionAtomic,
+  persistDebtCreationAtomic,
+  persistDebtPaymentAtomic,
+  persistExpenseAtomic,
+  persistIncomeAtomic,
+  persistInitialBalancesAtomic,
   syncProfileProgress,
   updateAssetRow,
   updateDebtRow,
   updatePhysicalStatsRow,
+  upsertDailyFinancialSnapshot,
 } from '@/lib/lifeRpgService'
 import {
+  DEFAULT_USD_ARS_RATE,
   DEMO_USER_ID,
   WEEKLY_WORKOUT_GOAL,
+  applyAssetAdditionAccounting,
+  applyDebtPaymentAccounting,
+  applyExpenseAccounting,
+  applyLiquidityDelta,
   applyXpProgression,
-  calculateAttackXp,
+  buildRealProgression,
+  calculatePaymentXp,
   computeLifeMetrics,
-  createInitialDemoSnapshot,
+  createSyntheticSandboxSnapshot,
+  deriveChichaState,
+  formatCurrencyAmount,
   formatUsd,
   getDebtRemaining,
-  type AntExpensePreset,
+  getEffectiveUsdArsRate,
+  type ExpensePreset,
   type HabitPreset,
   type IncomePreset,
 } from '@/lib/rpgLogic'
-import type { DashboardSnapshot, DebtRow, TransactionRow, TransactionType } from '@/types/database'
-import { isSupabaseConfigured } from '@/utils/supabase/client'
+import type {
+  CurrencyCode,
+  DashboardSnapshot,
+  DebtPaymentSource,
+  DebtRow,
+  TransactionRow,
+  TransactionType,
+} from '@/types/database'
+import {
+  getSupabaseClient,
+  isIsolatedPreviewMode,
+  isSupabaseConfigured,
+} from '@/utils/supabase/client'
 
-// Dashboard personal de Chicha: usuario activo fijo, conexión 100% silenciosa con Supabase
-const CHICHA_USER_ID = DEMO_USER_ID
+const LEGACY_FALLBACK_USER_ID = DEMO_USER_ID
 
 interface ToastState {
   id: number
-  tone: 'victory' | 'level' | 'physical' | 'expense' | 'attack' | 'income'
+  tone: 'positive' | 'levelUp' | 'habit' | 'warning' | 'income'
   title: string
   subtitle: string
 }
 
 export default function LifeRpgDashboard() {
-  const [data, setData] = useState<DashboardSnapshot>(() => createInitialDemoSnapshot())
-  const [characterHp, setCharacterHp] = useState(86)
+  const [data, setData] = useState<DashboardSnapshot>(() => createSyntheticSandboxSnapshot())
+  const [financialHealth, setFinancialHealth] = useState(84)
   const [energyPct, setEnergyPct] = useState(74)
+  const [isSandbox, setIsSandbox] = useState(false)
   const [dbConnected, setDbConnected] = useState(false)
+  const [authenticatedOwnerId, setAuthenticatedOwnerId] = useState<string | null>(null)
+  const [authBlockReason, setAuthBlockReason] = useState<
+    'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden' | null
+  >(null)
+  const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
+  const [initialLoading, setInitialLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
 
+  const [initialSetupOpen, setInitialSetupOpen] = useState(false)
   const [selectedDebt, setSelectedDebt] = useState<DebtRow | null>(null)
   const [quickModal, setQuickModal] = useState<{
     mode: QuickModalMode
     targetDebt: DebtRow | null
   }>({ mode: null, targetDebt: null })
 
-  const [hitEffect, setHitEffect] = useState<{
+  const [paymentEffect, setPaymentEffect] = useState<{
     id: number
     debtId: string
-    damage: number
-    isCrit?: boolean
-    kind: 'hit' | 'regen'
+    amount: number
+    kind: 'payment' | 'increase'
   } | null>(null)
 
-  const [avatarFx, setAvatarFx] = useState<{
+  const [eventFeedback, setEventFeedback] = useState<{
     id: number
-    kind: 'damage' | 'xp'
+    kind: 'positive' | 'warning' | 'levelUp'
     label: string
-    detail?: string
   } | null>(null)
 
+  const [previewStateOverride, setPreviewStateOverride] = useState<ChichaState | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
+  const opInFlightRef = useRef(false)
 
   const showToast = useCallback((next: Omit<ToastState, 'id'>) => {
     const id = Date.now()
@@ -95,64 +143,249 @@ export default function LifeRpgDashboard() {
     }, 4200)
   }, [])
 
-  const triggerAvatarFx = useCallback(
-    (kind: 'damage' | 'xp', label: string, detail?: string) => {
+  const triggerEventFeedback = useCallback(
+    (kind: 'positive' | 'warning' | 'levelUp', label: string) => {
       const id = Date.now()
-      setAvatarFx({ id, kind, label, detail })
+      setEventFeedback({ id, kind, label })
       setTimeout(() => {
-        setAvatarFx((curr) => (curr?.id === id ? null : curr))
-      }, 2600)
+        setEventFeedback((curr) => (curr?.id === id ? null : curr))
+      }, 2500)
     },
     [],
   )
 
-  // Carga invisible y directa del perfil de Chicha desde Supabase (sin pantalla de login)
+  const strictAuthEnabled = isStrictSupabaseAuthEnabled()
+  const activeUserId = strictAuthEnabled
+    ? (authenticatedOwnerId ?? '')
+    : LEGACY_FALLBACK_USER_ID
+
+  // Hidratación segura: en Preview / Sandbox usa datos sintéticos aislados sin tocar producción.
+  // Si NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true, exige sesión persistente válida del propietario (auth.uid()).
   useEffect(() => {
-    if (!isSupabaseConfigured()) return
+    const isolated = isIsolatedPreviewMode()
+    setIsSandbox(isolated)
+
+    if (isolated || !isSupabaseConfigured()) {
+      setDbConnected(false)
+      setAuthBlockReason(null)
+      setInitialLoading(false)
+      return
+    }
+
     let active = true
+    const client = getSupabaseClient()
 
     async function hydrateChicha() {
       setSyncing(true)
+      setSyncError(null)
       try {
-        const snapshot = await fetchSupabaseDashboard(CHICHA_USER_ID)
+        let targetUserId = LEGACY_FALLBACK_USER_ID
+
+        if (strictAuthEnabled) {
+          if (!client) {
+            if (active) setAuthBlockReason('unauthenticated')
+            return
+          }
+          const {
+            data: { session },
+          } = await client.auth.getSession()
+          const check = validateOwnerSession(session?.user, { isSandbox: isolated })
+          if (!check.authorized || !check.userId) {
+            if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              if (check.reason !== 'sandbox_isolated' && check.reason !== 'ok') {
+                setAuthBlockReason(check.reason)
+              }
+            }
+            return
+          }
+          targetUserId = check.userId
+          if (active) {
+            setAuthenticatedOwnerId(check.userId)
+            setAuthBlockReason(null)
+          }
+        }
+
+        const snapshot = await fetchSupabaseDashboard(targetUserId)
         if (!active) return
         setData(snapshot)
         setEnergyPct(Math.min(100, 50 + snapshot.physical.sportclub_sessions_week * 10))
         setDbConnected(true)
       } catch (err) {
-        console.error('Supabase silent hydrate fallback:', err)
-        if (active) setDbConnected(false)
+        console.error('Error al cargar datos de Supabase:', err)
+        if (active) {
+          setDbConnected(false)
+          setSyncError(
+            'No se pudo sincronizar con Supabase en este momento. Mostrando vista local de respaldo sin modificar tus datos.',
+          )
+        }
       } finally {
-        if (active) setSyncing(false)
+        if (active) {
+          setSyncing(false)
+          setInitialLoading(false)
+        }
       }
     }
 
     hydrateChicha()
+
+    const authSubscription =
+      strictAuthEnabled && client
+        ? client.auth.onAuthStateChange(() => {
+            if (active) setAuthRefreshNonce((n) => n + 1)
+          }).data.subscription
+        : null
+
     return () => {
       active = false
+      authSubscription?.unsubscribe()
     }
-  }, [])
+  }, [strictAuthEnabled, authRefreshNonce])
 
-  const metrics = computeLifeMetrics(data.assets, data.debts, data.transactions)
-  const activeBosses = data.debts.filter((d) => getDebtRemaining(d) > 0 && d.is_active)
-  const defeatedBosses = data.debts.filter((d) => getDebtRemaining(d) <= 0 || !d.is_active)
-  const orderedBosses = [...activeBosses, ...defeatedBosses]
+  const canPersistToDb = canPersistFinancialChange({
+    isSandbox,
+    dbConnected,
+    strictAuthEnabled,
+    authenticatedOwnerId,
+  })
+  const showStatePreviewControls =
+    isSandbox || process.env.NODE_ENV === 'development'
+
+  const bankBalanceUsd = Number(data.profile.bank_balance_usd ?? 0)
+  const cashBalanceUsd = Number(data.profile.cash_balance_usd ?? 0)
+  const usdArsRate = getEffectiveUsdArsRate(data.profile.usd_ars_rate ?? DEFAULT_USD_ARS_RATE)
+
+  const metrics = computeLifeMetrics(
+    data.assets,
+    data.debts,
+    data.monthlyTransactions,
+    { bankBalanceUsd, cashBalanceUsd },
+  )
+  const activeDebts = data.debts.filter((d) => getDebtRemaining(d) > 0 && d.is_active)
+  const paidDebts = data.debts.filter((d) => getDebtRemaining(d) <= 0 || !d.is_active)
+  const orderedDebts = [...activeDebts, ...paidDebts]
+
+  const derivedChichaState = deriveChichaState({
+    netWorth: metrics.netWorth,
+    financialHealth,
+    recentEvent: eventFeedback?.kind ?? null,
+  })
 
   const appendLocalTx = (
     type: TransactionType,
     amount: number,
     description: string,
+    extra?: { currency?: CurrencyCode; original_amount?: number; payment_source?: string },
   ): TransactionRow => ({
     id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    user_id: CHICHA_USER_ID,
+    user_id: activeUserId || DEMO_USER_ID,
     type,
     amount,
     description,
     created_at: new Date().toISOString(),
+    ...extra,
   })
 
-  // 1. INGRESOS MENSUALES (St. Brendan's, MSL Factory, Taykay, Zéilo)
+  const handleSignOut = async () => {
+    const client = getSupabaseClient()
+    if (!client) return
+    await client.auth.signOut()
+    setAuthenticatedOwnerId(null)
+    setDbConnected(false)
+    setAuthBlockReason('unauthenticated')
+  }
+
+  const recoverSnapshotOnSyncError = async (contextLabel: string, err: unknown) => {
+    console.error(`Error sincronizando ${contextLabel}:`, err)
+    setSyncError(
+      `No se pudo guardar "${contextLabel}" en Supabase. Se recargó el estado consistente desde la base de datos.`,
+    )
+    if (canPersistToDb && activeUserId) {
+      try {
+        const fresh = await fetchSupabaseDashboard(activeUserId)
+        setData(fresh)
+      } catch (reloadErr) {
+        console.error('Error recargando estado consistente:', reloadErr)
+      }
+    }
+  }
+
+  // 0. SALDOS INICIALES (Banco, Efectivo y Cotización — sin contar como ingresos del mes)
+  const handleSaveInitialBalances = async (payload: {
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    usdArsRate: number
+    note: string
+  }) => {
+    if (opInFlightRef.current) return
+    setInitialSetupOpen(false)
+    const clientTxId = createClientTxId('init')
+    const nextProfile = {
+      ...data.profile,
+      bank_balance_usd: payload.bankBalanceUsd,
+      cash_balance_usd: payload.cashBalanceUsd,
+      usd_ars_rate: payload.usdArsRate,
+    }
+    const newTx = appendLocalTx(
+      'initial_balance',
+      Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
+      payload.note,
+    )
+    const nextMonthly = [newTx, ...data.monthlyTransactions]
+    const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+    const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
+      bankBalanceUsd: payload.bankBalanceUsd,
+      cashBalanceUsd: payload.cashBalanceUsd,
+    })
+
+    setData((prev) => ({
+      ...prev,
+      profile: { ...nextProfile, net_worth: nextMetrics.netWorth },
+      transactions: nextTransactions,
+      monthlyTransactions: nextMonthly,
+      progression: buildRealProgression(prev.snapshots, {
+        liquidityUsd: nextMetrics.totalLiquidity,
+        assetsUsd: nextMetrics.totalAssets,
+        debtsUsd: nextMetrics.totalDebt,
+        netWorthUsd: nextMetrics.netWorth,
+      }),
+    }))
+
+    showToast({
+      tone: 'income',
+      title: `Liquidez actualizada: ${formatUsd(nextMetrics.totalLiquidity)}`,
+      subtitle: 'Saldos iniciales registrados sin sumarse como ingresos del mes',
+    })
+
+    if (canPersistToDb) {
+      opInFlightRef.current = true
+      setSyncing(true)
+      setSyncError(null)
+      try {
+        await persistInitialBalancesAtomic(activeUserId, {
+          bankBalanceUsd: payload.bankBalanceUsd,
+          cashBalanceUsd: payload.cashBalanceUsd,
+          usdArsRate: payload.usdArsRate,
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: payload.note,
+          clientTxId,
+        })
+      } catch (err) {
+        await recoverSnapshotOnSyncError('saldos iniciales', err)
+      } finally {
+        setSyncing(false)
+        opInFlightRef.current = false
+      }
+    }
+  }
+
+  // 1. INGRESOS MENSUALES (suma a liquidez en Banco y al flujo mensual)
   const handleTriggerIncomePreset = async (preset: IncomePreset, customAmount?: number) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId('inc')
     const amountUsd = Math.max(1, Math.round(customAmount ?? preset.defaultAmountUsd))
     const txType: TransactionType =
       preset.category === 'fixed' ? 'income_fixed' : 'income_variable'
@@ -163,121 +396,280 @@ export default function LifeRpgDashboard() {
       xpGain,
     )
 
-    const txDesc = `+${formatUsd(amountUsd)} Cash Flow · ${preset.label} (${preset.subtitle}) +${xpGain} XP`
-    const newTx = appendLocalTx(txType, amountUsd, txDesc)
+    const updatedProfile = applyLiquidityDelta(data.profile, 'bank', amountUsd)
+    const txDesc = `+${formatUsd(amountUsd)} Ingreso (Banco) · ${preset.label} (${preset.subtitle}) +${xpGain} experiencia`
+    const newTx = appendLocalTx(txType, amountUsd, txDesc, {
+      currency: 'USD',
+      original_amount: amountUsd,
+      payment_source: 'bank',
+    })
+    const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextTransactions)
+    const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
+      bankBalanceUsd: updatedProfile.bank_balance_usd,
+      cashBalanceUsd: updatedProfile.cash_balance_usd,
+    })
 
-    setCharacterHp((hp) => Math.min(100, hp + 4))
+    setFinancialHealth((h) => Math.min(100, h + 4))
     setData((prev) => ({
       ...prev,
       profile: {
-        ...prev.profile,
+        ...updatedProfile,
         current_level: nextLevel,
         current_xp: nextXp,
         net_worth: nextMetrics.netWorth,
       },
       transactions: nextTransactions,
-      progression: [
-        ...prev.progression,
-        {
-          label: preset.category === 'fixed' ? 'Sueldo' : preset.label.split(' ')[0],
-          deudaTotal: nextMetrics.grossNegative,
-          activosTotales: nextMetrics.grossPositive,
-          netWorth: nextMetrics.netWorth,
-        },
-      ],
+      monthlyTransactions: nextMonthly,
+      progression: buildRealProgression(prev.snapshots, {
+        liquidityUsd: nextMetrics.totalLiquidity,
+        assetsUsd: nextMetrics.totalAssets,
+        debtsUsd: nextMetrics.totalDebt,
+        netWorthUsd: nextMetrics.netWorth,
+      }),
     }))
 
-    triggerAvatarFx('xp', `+${xpGain} XP (${preset.label})`, `+${formatUsd(amountUsd)} al Net Worth`)
+    triggerEventFeedback(
+      leveledUp ? 'levelUp' : 'positive',
+      leveledUp
+        ? `¡Nivel ${nextLevel}! +${formatUsd(amountUsd)}`
+        : `+${formatUsd(amountUsd)} · +${xpGain} exp.`,
+    )
     showToast({
-      tone: leveledUp ? 'level' : 'income',
+      tone: leveledUp ? 'levelUp' : 'income',
       title: leveledUp
-        ? `¡LEVEL UP! NIVEL ${nextLevel} (${preset.label})`
+        ? `¡Subiste a Nivel ${nextLevel}!`
         : `Ingreso registrado: +${formatUsd(amountUsd)}`,
-      subtitle: `${preset.label} · +${xpGain} XP · Net Worth actualizado`,
+      subtitle: `${preset.label} · Acreditado en Banco · +${xpGain} experiencia`,
     })
 
-    if (dbConnected) {
+    if (canPersistToDb) {
+      opInFlightRef.current = true
       setSyncing(true)
+      setSyncError(null)
       try {
-        await Promise.all([
-          insertTransactionRow(CHICHA_USER_ID, {
-            type: txType,
-            amount: amountUsd,
-            description: txDesc,
-          }),
-          syncProfileProgress(CHICHA_USER_ID, {
-            current_level: nextLevel,
-            current_xp: nextXp,
-            net_worth: nextMetrics.netWorth,
-          }),
-        ])
+        await persistIncomeAtomic(activeUserId, {
+          account: 'bank',
+          amountUsd,
+          txType,
+          nextLevel,
+          nextXp,
+          bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
+          cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: txDesc,
+          currency: 'USD',
+          originalAmount: amountUsd,
+          clientTxId,
+        })
       } catch (err) {
-        console.error('Supabase sync error on income preset:', err)
+        await recoverSnapshotOnSyncError('ingreso', err)
       } finally {
         setSyncing(false)
+        opInFlightRef.current = false
       }
     }
   }
 
-  // 2. GASTOS HORMIGA -> Daño HP + Shake violento + Glitch Rojo
-  const handleTriggerAntExpense = async (preset: AntExpensePreset) => {
-    const txDesc = `-${formatUsd(preset.amountUsd)} Daño HP (-${preset.hpDamage} HP) · ${preset.label} (${preset.detail})`
-    const newTx = appendLocalTx('ant_expense', preset.amountUsd, txDesc)
+  // 2. GASTOS COTIDIANOS (descuenta de liquidez en Banco una sola vez)
+  const handleTriggerExpensePreset = async (preset: ExpensePreset) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId('exp')
+    const acc = applyExpenseAccounting({
+      profile: data.profile,
+      debts: data.debts,
+      amountUsd: preset.amountUsd,
+      source: 'bank',
+    })
+    const txDesc = `-${formatUsd(preset.amountUsd)} Gasto (Banco) · ${preset.label} (${preset.detail})`
+    const newTx = appendLocalTx('ant_expense', preset.amountUsd, txDesc, {
+      currency: 'USD',
+      original_amount: preset.amountUsd,
+      payment_source: 'bank',
+    })
+    const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextTransactions)
+    const nextMetrics = computeLifeMetrics(data.assets, acc.debts, nextMonthly, {
+      bankBalanceUsd: acc.profile.bank_balance_usd,
+      cashBalanceUsd: acc.profile.cash_balance_usd,
+    })
 
-    setCharacterHp((hp) => Math.max(5, hp - preset.hpDamage))
+    setFinancialHealth((h) => Math.max(5, h - preset.healthImpact))
     setData((prev) => ({
       ...prev,
       profile: {
-        ...prev.profile,
+        ...acc.profile,
         net_worth: nextMetrics.netWorth,
       },
       transactions: nextTransactions,
-      progression: [
-        ...prev.progression,
-        {
-          label: '-Gasto',
-          deudaTotal: nextMetrics.grossNegative,
-          activosTotales: nextMetrics.grossPositive,
-          netWorth: nextMetrics.netWorth,
-        },
-      ],
+      monthlyTransactions: nextMonthly,
+      progression: buildRealProgression(prev.snapshots, {
+        liquidityUsd: nextMetrics.totalLiquidity,
+        assetsUsd: nextMetrics.totalAssets,
+        debtsUsd: nextMetrics.totalDebt,
+        netWorthUsd: nextMetrics.netWorth,
+      }),
     }))
 
-    triggerAvatarFx('damage', `-${formatUsd(preset.amountUsd)} / -${preset.hpDamage} HP`, preset.label)
+    triggerEventFeedback(
+      'warning',
+      `-${formatUsd(preset.amountUsd)} · -${preset.healthImpact} salud financiera`,
+    )
     showToast({
-      tone: 'expense',
-      title: `¡Daño recibido! -${formatUsd(preset.amountUsd)} (-${preset.hpDamage} HP)`,
-      subtitle: `${preset.label} · ${preset.detail}`,
+      tone: 'warning',
+      title: `Gasto registrado: -${formatUsd(preset.amountUsd)}`,
+      subtitle: `${preset.label} · Descontado de Banco`,
     })
 
-    if (dbConnected) {
+    if (canPersistToDb) {
+      opInFlightRef.current = true
       setSyncing(true)
+      setSyncError(null)
       try {
-        await Promise.all([
-          insertTransactionRow(CHICHA_USER_ID, {
-            type: 'ant_expense',
-            amount: preset.amountUsd,
-            description: txDesc,
-          }),
-          syncProfileProgress(CHICHA_USER_ID, {
-            current_level: data.profile.current_level,
-            current_xp: data.profile.current_xp,
-            net_worth: nextMetrics.netWorth,
-          }),
-        ])
+        await persistExpenseAtomic(activeUserId, {
+          source: 'bank',
+          amountUsd: preset.amountUsd,
+          txType: 'ant_expense',
+          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: txDesc,
+          currency: 'USD',
+          originalAmount: preset.amountUsd,
+          clientTxId,
+        })
       } catch (err) {
-        console.error('Supabase sync error on ant expense:', err)
+        await recoverSnapshotOnSyncError('gasto', err)
       } finally {
         setSyncing(false)
+        opInFlightRef.current = false
       }
     }
   }
 
-  // 3. MOTOR DE HÁBITOS (+XP) -> Salto positivo + Brillo verde neón
+  // 3. PAGO DE DEUDA (partida doble: reduce deuda Y descuenta liquidez si sale de Banco/Efectivo)
+  const handleConfirmDebtPayment = async ({
+    debtId,
+    amount,
+    source,
+    note,
+  }: {
+    debtId: string
+    amount: number
+    source: DebtPaymentSource
+    note: string
+  }) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId('pay')
+    const acc = applyDebtPaymentAccounting({
+      profile: data.profile,
+      debts: data.debts,
+      debtId,
+      amountUsd: amount,
+      source,
+    })
+    if (!acc.target || acc.effectivePayment <= 0) return
+
+    const xpGain = calculatePaymentXp(acc.effectivePayment) + (acc.debtCancelled ? 250 : 0)
+    const { level: nextLevel, xp: nextXp, leveledUp } = applyXpProgression(
+      data.profile.current_level,
+      data.profile.current_xp,
+      xpGain,
+    )
+
+    const sourceLabel =
+      source === 'bank' ? 'desde Banco' : source === 'cash' ? 'desde Efectivo' : 'con fondos externos'
+    const noteSuffix = note.trim() ? ` (${note.trim()})` : ''
+    const txDescription = `Importe pagado ${formatUsd(acc.effectivePayment)} en ${acc.target.name} ${sourceLabel} (+${xpGain} experiencia)${noteSuffix}`
+    const localTx = appendLocalTx('debt_attack', acc.effectivePayment, txDescription, {
+      currency: 'USD',
+      original_amount: acc.effectivePayment,
+      payment_source: source,
+    })
+    const nextMonthly = [localTx, ...data.monthlyTransactions]
+    const nextTransactions = [localTx, ...data.transactions].slice(0, 80)
+    const nextMetrics = computeLifeMetrics(data.assets, acc.debts, nextMonthly, {
+      bankBalanceUsd: acc.profile.bank_balance_usd,
+      cashBalanceUsd: acc.profile.cash_balance_usd,
+    })
+
+    const updatedDebt = acc.debts.find((d) => d.id === debtId)
+
+    setFinancialHealth((h) => Math.min(100, h + 5))
+    setData((prev) => ({
+      ...prev,
+      profile: {
+        ...acc.profile,
+        current_level: nextLevel,
+        current_xp: nextXp,
+        net_worth: nextMetrics.netWorth,
+      },
+      debts: acc.debts,
+      transactions: nextTransactions,
+      monthlyTransactions: nextMonthly,
+      progression: buildRealProgression(prev.snapshots, {
+        liquidityUsd: nextMetrics.totalLiquidity,
+        assetsUsd: nextMetrics.totalAssets,
+        debtsUsd: nextMetrics.totalDebt,
+        netWorthUsd: nextMetrics.netWorth,
+      }),
+    }))
+
+    setSelectedDebt(null)
+    setPaymentEffect({ id: Date.now(), debtId, amount: acc.effectivePayment, kind: 'payment' })
+    setTimeout(() => setPaymentEffect(null), 1200)
+    triggerEventFeedback(
+      leveledUp ? 'levelUp' : 'positive',
+      acc.debtCancelled
+        ? `¡Deuda cancelada! +${xpGain} exp.`
+        : `Pago ${formatUsd(acc.effectivePayment)} · +${xpGain} exp.`,
+    )
+
+    showToast({
+      tone: leveledUp ? 'levelUp' : 'positive',
+      title: acc.debtCancelled
+        ? `¡Deuda saldada! ${acc.target.name}`
+        : leveledUp
+          ? `¡Subiste a Nivel ${nextLevel}!`
+          : `Importe pagado: ${formatUsd(acc.effectivePayment)}`,
+      subtitle: `${acc.target.name} ${sourceLabel} · +${xpGain} experiencia`,
+    })
+
+    if (canPersistToDb && updatedDebt) {
+      opInFlightRef.current = true
+      setSyncing(true)
+      setSyncError(null)
+      try {
+        await persistDebtPaymentAtomic(activeUserId, {
+          debtId,
+          source,
+          amountUsd: acc.effectivePayment,
+          nextPaidAmount: Number(updatedDebt.paid_amount),
+          debtIsActive: updatedDebt.is_active,
+          nextLevel,
+          nextXp,
+          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: txDescription,
+          clientTxId,
+        })
+      } catch (err) {
+        await recoverSnapshotOnSyncError('pago de deuda', err)
+      } finally {
+        setSyncing(false)
+        opInFlightRef.current = false
+      }
+    }
+  }
+
+  // 4. HÁBITOS POSITIVOS (ESTADO FÍSICO)
   const handleTriggerHabit = async (habit: HabitPreset) => {
     const nextSessions = habit.countsAsSportClub
       ? data.physical.sportclub_sessions_week + 1
@@ -293,13 +685,13 @@ export default function LifeRpgDashboard() {
     const nextEnergy = Math.min(100, energyPct + habit.energyBoost)
     const txType: TransactionType = habit.countsAsSportClub ? 'workout_checkin' : 'habit_xp'
     const txDesc = hitWeeklyGoal
-      ? `+${totalXp} XP · ${habit.label} (${nextSessions}/${WEEKLY_WORKOUT_GOAL} ¡OBJETIVO SEMANAL!)`
-      : `+${totalXp} XP · ${habit.label} (+${habit.hpHeal} HP)`
+      ? `+${totalXp} experiencia · ${habit.label} (${nextSessions}/${WEEKLY_WORKOUT_GOAL} meta semanal cumplida)`
+      : `+${totalXp} experiencia · ${habit.label}`
 
     const newTx = appendLocalTx(txType, totalXp, txDesc)
 
     setEnergyPct(nextEnergy)
-    setCharacterHp((hp) => Math.min(100, hp + habit.hpHeal))
+    setFinancialHealth((h) => Math.min(100, h + habit.healthBoost))
     setData((prev) => ({
       ...prev,
       profile: {
@@ -312,27 +704,29 @@ export default function LifeRpgDashboard() {
         sportclub_sessions_week: nextSessions,
       },
       transactions: [newTx, ...prev.transactions].slice(0, 80),
+      monthlyTransactions: [newTx, ...prev.monthlyTransactions],
     }))
 
-    triggerAvatarFx('xp', `+${totalXp} XP · ${habit.shortLabel}`, `+${habit.hpHeal} HP · Fuerza ${nextEnergy}%`)
+    triggerEventFeedback(
+      leveledUp ? 'levelUp' : 'positive',
+      leveledUp ? `¡Nivel ${nextLevel}! +${totalXp} exp.` : `${habit.shortLabel} (+${totalXp} exp.)`,
+    )
     showToast({
-      tone: leveledUp ? 'level' : 'physical',
-      title: leveledUp
-        ? `¡LEVEL UP! NIVEL ${nextLevel}`
-        : `${habit.shortLabel} (+${totalXp} XP)`,
-      subtitle: `+${habit.hpHeal} HP recuperados · Energía al ${nextEnergy}%`,
+      tone: leveledUp ? 'levelUp' : 'habit',
+      title: leveledUp ? `¡Subiste a Nivel ${nextLevel}!` : `${habit.shortLabel} (+${totalXp} exp.)`,
+      subtitle: `Energía al ${nextEnergy}% · Salud financiera +${habit.healthBoost}`,
     })
 
-    if (dbConnected) {
+    if (canPersistToDb) {
       setSyncing(true)
       try {
         const ops: Array<Promise<unknown>> = [
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: txType,
             amount: totalXp,
             description: txDesc,
           }),
-          syncProfileProgress(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, {
             current_level: nextLevel,
             current_xp: nextXp,
             net_worth: metrics.netWorth,
@@ -343,326 +737,301 @@ export default function LifeRpgDashboard() {
         }
         await Promise.all(ops)
       } catch (err) {
-        console.error('Supabase sync error on habit:', err)
+        console.error('Error sincronizando hábito en Supabase:', err)
       } finally {
         setSyncing(false)
       }
     }
   }
 
-  // 4. ATTACK DEBT (Registrar Pago)
-  const handleConfirmAttack = async ({
-    debtId,
-    amount,
-    note,
-  }: {
-    debtId: string
-    amount: number
-    note: string
-  }) => {
-    const target = data.debts.find((d) => d.id === debtId)
-    if (!target) return
-
-    const remaining = getDebtRemaining(target)
-    const effectiveDamage = Math.min(Math.max(1, Math.round(amount)), remaining)
-    const nextPaid = Number(target.paid_amount) + effectiveDamage
-    const bossSlain = nextPaid >= Number(target.total_amount)
-    const isCrit = effectiveDamage >= Number(target.total_amount) * 0.25 || bossSlain
-    const xpGain = calculateAttackXp(effectiveDamage) + (bossSlain ? 250 : 0)
-
-    const { level: nextLevel, xp: nextXp, leveledUp } = applyXpProgression(
-      data.profile.current_level,
-      data.profile.current_xp,
-      xpGain,
-    )
-
-    const updatedDebts = data.debts.map((d) =>
-      d.id === debtId ? { ...d, paid_amount: nextPaid, is_active: !bossSlain } : d,
-    )
-    const noteSuffix = note.trim() ? ` [${note.trim()}]` : ''
-    const txDescription = `-${formatUsd(effectiveDamage)} HP a ${target.name} (+${xpGain} XP)${noteSuffix}`
-    const localTx = appendLocalTx('debt_attack', effectiveDamage, txDescription)
-    const nextTransactions = [localTx, ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextTransactions)
-
-    setCharacterHp((hp) => Math.min(100, hp + 5))
-    setData((prev) => ({
-      ...prev,
-      profile: {
-        ...prev.profile,
-        current_level: nextLevel,
-        current_xp: nextXp,
-        net_worth: nextMetrics.netWorth,
-      },
-      debts: updatedDebts,
-      transactions: nextTransactions,
-      progression: [
-        ...prev.progression,
-        {
-          label: 'ATK',
-          deudaTotal: nextMetrics.grossNegative,
-          activosTotales: nextMetrics.grossPositive,
-          netWorth: nextMetrics.netWorth,
-        },
-      ],
-    }))
-
-    setSelectedDebt(null)
-    setHitEffect({ id: Date.now(), debtId, damage: effectiveDamage, isCrit, kind: 'hit' })
-    setTimeout(() => setHitEffect(null), 1200)
-    triggerAvatarFx('xp', `+${xpGain} XP · Golpe a ${target.name}`, `-${formatUsd(effectiveDamage)} deuda`)
-
-    showToast({
-      tone: bossSlain ? 'victory' : leveledUp ? 'level' : 'attack',
-      title: bossSlain
-        ? `¡JEFE DERROTADO! ${target.name}`
-        : leveledUp
-          ? `¡LEVEL UP! NIVEL ${nextLevel}`
-          : `Golpe ejecutado: -${formatUsd(effectiveDamage)} HP`,
-      subtitle: `${target.name} · +${xpGain} XP`,
-    })
-
-    if (dbConnected) {
-      setSyncing(true)
-      try {
-        await Promise.all([
-          updateDebtRow(debtId, { paid_amount: nextPaid, is_active: !bossSlain }),
-          syncProfileProgress(CHICHA_USER_ID, {
-            current_level: nextLevel,
-            current_xp: nextXp,
-            net_worth: nextMetrics.netWorth,
-          }),
-          insertTransactionRow(CHICHA_USER_ID, {
-            type: 'debt_attack',
-            amount: effectiveDamage,
-            description: txDescription,
-          }),
-        ])
-      } catch (err) {
-        console.error('Supabase sync error on attack:', err)
-      } finally {
-        setSyncing(false)
-      }
-    }
-  }
-
-  // 5. QUICK MODAL ACTIONS
+  // 5. ACCIONES DE MODAL RÁPIDO (USD/ARS + partida doble real)
   const handleQuickSubmit = async (
     mode: Exclude<QuickModalMode, null>,
-    payload: { debtId?: string; amount: number; label: string; category: string },
+    payload: QuickEventPayload,
   ) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId(mode)
     setQuickModal({ mode: null, targetDebt: null })
+    const currencyNote =
+      payload.currency === 'ARS'
+        ? ` (${formatCurrencyAmount(payload.originalAmount, 'ARS')})`
+        : ''
 
     if (mode === 'asset') {
-      const xpGain = Math.min(200, Math.max(30, Math.round(payload.amount * 0.1)))
-      const { level: nextLevel, xp: nextXp } = applyXpProgression(
+      const funding = payload.assetFunding ?? 'initial'
+      const xpGain = Math.min(200, Math.max(30, Math.round(payload.amountUsd * 0.1)))
+      const { level: nextLevel, xp: nextXp, leveledUp } = applyXpProgression(
         data.profile.current_level,
         data.profile.current_xp,
         xpGain,
       )
       const tempAsset = {
         id: `asset-${Date.now()}`,
-        user_id: CHICHA_USER_ID,
+        user_id: activeUserId || DEMO_USER_ID,
         name: payload.label.trim(),
-        value_amount: payload.amount,
+        value_amount: payload.amountUsd,
         asset_category: payload.category,
+        currency: payload.currency,
+        original_amount: payload.originalAmount,
       }
-      const updatedAssets = [tempAsset, ...data.assets]
-      const txDesc = `+${formatUsd(payload.amount)} Loot adquirido: ${tempAsset.name} (+${xpGain} XP)`
-      const nextTransactions = [appendLocalTx('asset_added', payload.amount, txDesc), ...data.transactions].slice(0, 80)
-      const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextTransactions)
+      const acc = applyAssetAdditionAccounting({
+        profile: data.profile,
+        assets: data.assets,
+        newAsset: tempAsset,
+        funding,
+      })
+      const originLabel =
+        funding === 'initial'
+          ? 'saldo inicial'
+          : funding === 'bank'
+            ? 'comprado desde Banco'
+            : 'comprado desde Efectivo'
+      const txDesc = `+${formatUsd(payload.amountUsd)}${currencyNote} Activo (${originLabel}): ${tempAsset.name} (+${xpGain} experiencia)`
+      const newTx = appendLocalTx('asset_added', payload.amountUsd, txDesc, {
+        currency: payload.currency,
+        original_amount: payload.originalAmount,
+        payment_source: funding,
+      })
+      const nextMonthly = [newTx, ...data.monthlyTransactions]
+      const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+      const nextMetrics = computeLifeMetrics(acc.assets, data.debts, nextMonthly, {
+        bankBalanceUsd: acc.profile.bank_balance_usd,
+        cashBalanceUsd: acc.profile.cash_balance_usd,
+      })
 
       setData((prev) => ({
         ...prev,
         profile: {
-          ...prev.profile,
+          ...acc.profile,
           current_level: nextLevel,
           current_xp: nextXp,
           net_worth: nextMetrics.netWorth,
         },
-        assets: updatedAssets,
+        assets: acc.assets,
         transactions: nextTransactions,
-        progression: [
-          ...prev.progression,
-          {
-            label: '+Loot',
-            deudaTotal: nextMetrics.grossNegative,
-            activosTotales: nextMetrics.grossPositive,
-            netWorth: nextMetrics.netWorth,
-          },
-        ],
+        monthlyTransactions: nextMonthly,
+        progression: buildRealProgression(prev.snapshots, {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        }),
       }))
 
-      triggerAvatarFx('xp', `+${xpGain} XP · Nuevo Loot`, `${tempAsset.name} (${formatUsd(payload.amount)})`)
+      triggerEventFeedback(
+        leveledUp ? 'levelUp' : 'positive',
+        `Activo +${formatUsd(payload.amountUsd)} · +${xpGain} exp.`,
+      )
       showToast({
-        tone: 'victory',
-        title: `Loot agregado: ${tempAsset.name}`,
-        subtitle: `+${formatUsd(payload.amount)} al Net Worth · +${xpGain} XP`,
+        tone: leveledUp ? 'levelUp' : 'positive',
+        title: `Activo agregado: ${tempAsset.name}`,
+        subtitle: `${formatUsd(payload.amountUsd)} (${originLabel}) · +${xpGain} exp.`,
       })
 
-      if (dbConnected) {
+      if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          const inserted = await insertAssetRow(CHICHA_USER_ID, {
+          const res = await persistAssetAdditionAtomic(activeUserId, {
             name: tempAsset.name,
-            value_amount: tempAsset.value_amount,
-            asset_category: tempAsset.asset_category,
+            valueUsd: tempAsset.value_amount,
+            category: tempAsset.asset_category,
+            currency: payload.currency,
+            originalAmount: payload.originalAmount,
+            funding,
+            nextLevel,
+            nextXp,
+            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            clientTxId,
           })
-          if (inserted) {
+          if (res.assetId) {
             setData((prev) => ({
               ...prev,
-              assets: prev.assets.map((a) => (a.id === tempAsset.id ? inserted : a)),
+              assets: prev.assets.map((a) =>
+                a.id === tempAsset.id ? { ...a, id: res.assetId! } : a,
+              ),
             }))
           }
-          await Promise.all([
-            syncProfileProgress(CHICHA_USER_ID, {
-              current_level: nextLevel,
-              current_xp: nextXp,
-              net_worth: nextMetrics.netWorth,
-            }),
-            insertTransactionRow(CHICHA_USER_ID, {
-              type: 'asset_added',
-              amount: payload.amount,
-              description: txDesc,
-            }),
-          ])
         } catch (err) {
-          console.error('Supabase sync error on add asset:', err)
+          await recoverSnapshotOnSyncError('alta de activo', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
       return
     }
 
-    if (mode === 'boss') {
+    if (mode === 'debt') {
+      const debtCategory = payload.debtCategory ?? 'personal'
       const tempDebt: DebtRow = {
         id: `debt-${Date.now()}`,
-        user_id: CHICHA_USER_ID,
+        user_id: activeUserId || DEMO_USER_ID,
         name: payload.label.trim(),
-        total_amount: payload.amount,
+        total_amount: payload.amountUsd,
         paid_amount: 0,
         is_active: true,
+        debt_category: debtCategory,
+        currency: payload.currency,
+        original_amount: payload.originalAmount,
       }
       const updatedDebts = [tempDebt, ...data.debts]
-      const txDesc = `NUEVO JEFE INVOCADO: ${tempDebt.name} (${formatUsd(payload.amount)} HP)`
-      const nextTransactions = [appendLocalTx('debt_increase', payload.amount, txDesc), ...data.transactions].slice(0, 80)
-      const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextTransactions)
+      const txType: TransactionType = payload.isInitialDebt ? 'debt_initial' : 'debt_increase'
+      const txDesc = payload.isInitialDebt
+        ? `Deuda preexistente registrada: ${tempDebt.name} (${formatUsd(payload.amountUsd)}${currencyNote})`
+        : `Nueva deuda registrada: ${tempDebt.name} (${formatUsd(payload.amountUsd)}${currencyNote})`
+      const newTx = appendLocalTx(txType, payload.amountUsd, txDesc, {
+        currency: payload.currency,
+        original_amount: payload.originalAmount,
+      })
+      const nextMonthly = [newTx, ...data.monthlyTransactions]
+      const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+      const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
+        bankBalanceUsd,
+        cashBalanceUsd,
+      })
 
-      setCharacterHp((hp) => Math.max(5, hp - 10))
+      if (!payload.isInitialDebt) {
+        setFinancialHealth((h) => Math.max(5, h - 10))
+      }
       setData((prev) => ({
         ...prev,
         profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
         debts: updatedDebts,
         transactions: nextTransactions,
-        progression: [
-          ...prev.progression,
-          {
-            label: '+Jefe',
-            deudaTotal: nextMetrics.grossNegative,
-            activosTotales: nextMetrics.grossPositive,
-            netWorth: nextMetrics.netWorth,
-          },
-        ],
+        monthlyTransactions: nextMonthly,
+        progression: buildRealProgression(prev.snapshots, {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        }),
       }))
 
-      triggerAvatarFx('damage', `-${formatUsd(payload.amount)}`, `Nuevo Jefe: ${tempDebt.name}`)
+      triggerEventFeedback('warning', `Deuda: ${formatUsd(payload.amountUsd)}`)
       showToast({
-        tone: 'expense',
-        title: `¡Nuevo Jefe! ${tempDebt.name}`,
-        subtitle: `-${formatUsd(payload.amount)} al Net Worth`,
+        tone: 'warning',
+        title: `Deuda registrada: ${tempDebt.name}`,
+        subtitle: `Saldo pendiente ${formatUsd(payload.amountUsd)}${currencyNote}`,
       })
 
-      if (dbConnected) {
+      if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          const inserted = await insertDebtRow(CHICHA_USER_ID, {
+          const res = await persistDebtCreationAtomic(activeUserId, {
             name: tempDebt.name,
-            total_amount: tempDebt.total_amount,
+            totalUsd: tempDebt.total_amount,
+            debtCategory,
+            currency: payload.currency,
+            originalAmount: payload.originalAmount,
+            txType,
+            bankBalanceUsd,
+            cashBalanceUsd,
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            clientTxId,
           })
-          if (inserted) {
+          if (res.debtId) {
             setData((prev) => ({
               ...prev,
-              debts: prev.debts.map((d) => (d.id === tempDebt.id ? inserted : d)),
+              debts: prev.debts.map((d) =>
+                d.id === tempDebt.id ? { ...d, id: res.debtId! } : d,
+              ),
             }))
           }
-          await Promise.all([
-            syncProfileProgress(CHICHA_USER_ID, {
-              current_level: data.profile.current_level,
-              current_xp: data.profile.current_xp,
-              net_worth: nextMetrics.netWorth,
-            }),
-            insertTransactionRow(CHICHA_USER_ID, {
-              type: 'debt_increase',
-              amount: payload.amount,
-              description: txDesc,
-            }),
-          ])
         } catch (err) {
-          console.error('Supabase sync error on add boss:', err)
+          await recoverSnapshotOnSyncError('nueva deuda', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
       return
     }
 
-    if (mode === 'boss-regen' && payload.debtId) {
+    if (mode === 'debt-increase' && payload.debtId) {
       const target = data.debts.find((d) => d.id === payload.debtId)
       if (!target) return
-      const nextTotal = Number(target.total_amount) + payload.amount
+      const nextTotal = Math.round((Number(target.total_amount) + payload.amountUsd) * 100) / 100
       const updatedDebts = data.debts.map((d) =>
         d.id === target.id ? { ...d, total_amount: nextTotal, is_active: true } : d,
       )
-      const reason = payload.label.trim() || 'Nuevo consumo'
-      const txDesc = `-${formatUsd(payload.amount)} Daño recibido (${reason} en ${target.name})`
-      const nextTransactions = [appendLocalTx('debt_increase', payload.amount, txDesc), ...data.transactions].slice(0, 80)
-      const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextTransactions)
+      const reason = payload.label.trim() || 'Nuevo cargo'
+      const txDesc = `+${formatUsd(payload.amountUsd)}${currencyNote} Cargo sumado a ${target.name} (${reason})`
+      const newTx = appendLocalTx('debt_increase', payload.amountUsd, txDesc, {
+        currency: payload.currency,
+        original_amount: payload.originalAmount,
+        payment_source: 'card',
+      })
+      const nextMonthly = [newTx, ...data.monthlyTransactions]
+      const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+      const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
+        bankBalanceUsd,
+        cashBalanceUsd,
+      })
 
-      setCharacterHp((hp) => Math.max(5, hp - 10))
+      setFinancialHealth((h) => Math.max(5, h - 10))
       setData((prev) => ({
         ...prev,
         profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
         debts: updatedDebts,
         transactions: nextTransactions,
-        progression: [
-          ...prev.progression,
-          {
-            label: '+HP',
-            deudaTotal: nextMetrics.grossNegative,
-            activosTotales: nextMetrics.grossPositive,
-            netWorth: nextMetrics.netWorth,
-          },
-        ],
+        monthlyTransactions: nextMonthly,
+        progression: buildRealProgression(prev.snapshots, {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        }),
       }))
 
-      setHitEffect({ id: Date.now(), debtId: target.id, damage: payload.amount, kind: 'regen' })
-      setTimeout(() => setHitEffect(null), 1200)
-      triggerAvatarFx('damage', `-${formatUsd(payload.amount)} / -10 HP`, `${target.name} (${reason})`)
+      setPaymentEffect({
+        id: Date.now(),
+        debtId: target.id,
+        amount: payload.amountUsd,
+        kind: 'increase',
+      })
+      setTimeout(() => setPaymentEffect(null), 1200)
+      triggerEventFeedback('warning', `+${formatUsd(payload.amountUsd)} en ${target.name}`)
       showToast({
-        tone: 'expense',
-        title: `¡Daño recibido! +${formatUsd(payload.amount)} HP`,
-        subtitle: `${target.name} (${reason})`,
+        tone: 'warning',
+        title: `Cargo sumado: +${formatUsd(payload.amountUsd)}`,
+        subtitle: `${target.name} (${reason}) · Sin descontar tu caja`,
       })
 
-      if (dbConnected) {
+      if (canPersistToDb) {
         setSyncing(true)
         try {
           await Promise.all([
             updateDebtRow(target.id, { total_amount: nextTotal, is_active: true }),
-            syncProfileProgress(CHICHA_USER_ID, {
-              current_level: data.profile.current_level,
-              current_xp: data.profile.current_xp,
-              net_worth: nextMetrics.netWorth,
-            }),
-            insertTransactionRow(CHICHA_USER_ID, {
+            syncProfileProgress(activeUserId, { net_worth: nextMetrics.netWorth }),
+            insertTransactionRow(activeUserId, {
               type: 'debt_increase',
-              amount: payload.amount,
+              amount: payload.amountUsd,
               description: txDesc,
+              currency: payload.currency,
+              original_amount: payload.originalAmount,
+              payment_source: 'card',
+            }),
+            upsertDailyFinancialSnapshot(activeUserId, {
+              liquidityUsd: nextMetrics.totalLiquidity,
+              assetsUsd: nextMetrics.totalAssets,
+              debtsUsd: nextMetrics.totalDebt,
+              netWorthUsd: nextMetrics.netWorth,
             }),
           ])
         } catch (err) {
-          console.error('Supabase sync error on boss regen:', err)
+          console.error('Error sincronizando cargo en deuda:', err)
         } finally {
           setSyncing(false)
         }
@@ -671,123 +1040,175 @@ export default function LifeRpgDashboard() {
     }
 
     if (mode === 'income') {
-      const xpGain = Math.max(25, Math.round(payload.amount * 0.2))
-      const { level: nextLevel, xp: nextXp } = applyXpProgression(
+      const account = payload.liquidityAccount ?? 'bank'
+      const xpGain = Math.max(25, Math.round(payload.amountUsd * 0.2))
+      const { level: nextLevel, xp: nextXp, leveledUp } = applyXpProgression(
         data.profile.current_level,
         data.profile.current_xp,
         xpGain,
       )
+      const updatedProfile = applyLiquidityDelta(data.profile, account, payload.amountUsd)
       const source = payload.label.trim() || 'Ingreso extra'
-      const txDesc = `+${formatUsd(payload.amount)} Cash Flow · ${source} (+${xpGain} XP)`
-      const nextTransactions = [appendLocalTx('extra_income', payload.amount, txDesc), ...data.transactions].slice(0, 80)
-      const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextTransactions)
+      const accLabel = account === 'bank' ? 'Banco' : 'Efectivo'
+      const txDesc = `+${formatUsd(payload.amountUsd)}${currencyNote} Ingreso (${accLabel}) · ${source} (+${xpGain} experiencia)`
+      const newTx = appendLocalTx('extra_income', payload.amountUsd, txDesc, {
+        currency: payload.currency,
+        original_amount: payload.originalAmount,
+        payment_source: account,
+      })
+      const nextMonthly = [newTx, ...data.monthlyTransactions]
+      const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+      const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
+        bankBalanceUsd: updatedProfile.bank_balance_usd,
+        cashBalanceUsd: updatedProfile.cash_balance_usd,
+      })
 
       setData((prev) => ({
         ...prev,
         profile: {
-          ...prev.profile,
+          ...updatedProfile,
           current_level: nextLevel,
           current_xp: nextXp,
           net_worth: nextMetrics.netWorth,
         },
         transactions: nextTransactions,
-        progression: [
-          ...prev.progression,
-          {
-            label: '+Ing',
-            deudaTotal: nextMetrics.grossNegative,
-            activosTotales: nextMetrics.grossPositive,
-            netWorth: nextMetrics.netWorth,
-          },
-        ],
+        monthlyTransactions: nextMonthly,
+        progression: buildRealProgression(prev.snapshots, {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        }),
       }))
 
-      triggerAvatarFx('xp', `+${xpGain} XP (${source})`, `+${formatUsd(payload.amount)}`)
+      triggerEventFeedback(
+        leveledUp ? 'levelUp' : 'positive',
+        `+${formatUsd(payload.amountUsd)} · +${xpGain} exp.`,
+      )
       showToast({
-        tone: 'income',
-        title: `Ingreso acreditado: +${formatUsd(payload.amount)}`,
-        subtitle: `${source} · +${xpGain} XP`,
+        tone: leveledUp ? 'levelUp' : 'income',
+        title: `Ingreso registrado: +${formatUsd(payload.amountUsd)}`,
+        subtitle: `${source} (${accLabel}) · +${xpGain} experiencia`,
       })
 
-      if (dbConnected) {
+      if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          await Promise.all([
-            insertTransactionRow(CHICHA_USER_ID, {
-              type: 'extra_income',
-              amount: payload.amount,
-              description: txDesc,
-            }),
-            syncProfileProgress(CHICHA_USER_ID, {
-              current_level: nextLevel,
-              current_xp: nextXp,
-              net_worth: nextMetrics.netWorth,
-            }),
-          ])
+          await persistIncomeAtomic(activeUserId, {
+            account,
+            amountUsd: payload.amountUsd,
+            txType: 'extra_income',
+            nextLevel,
+            nextXp,
+            bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
+            cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            currency: payload.currency,
+            originalAmount: payload.originalAmount,
+            clientTxId,
+          })
         } catch (err) {
-          console.error('Supabase sync error on custom income:', err)
+          await recoverSnapshotOnSyncError('ingreso', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
       return
     }
 
     if (mode === 'expense') {
-      const reason = payload.label.trim() || 'Gasto hormiga'
-      const hpDmg = Math.min(18, Math.max(5, Math.round(payload.amount / 3)))
-      const txDesc = `-${formatUsd(payload.amount)} Daño HP (-${hpDmg} HP) · ${reason}`
-      const nextTransactions = [appendLocalTx('ant_expense', payload.amount, txDesc), ...data.transactions].slice(0, 80)
-      const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextTransactions)
-
-      setCharacterHp((hp) => Math.max(5, hp - hpDmg))
-      setData((prev) => ({
-        ...prev,
-        profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
-        transactions: nextTransactions,
-        progression: [
-          ...prev.progression,
-          {
-            label: '-Gasto',
-            deudaTotal: nextMetrics.grossNegative,
-            activosTotales: nextMetrics.grossPositive,
-            netWorth: nextMetrics.netWorth,
-          },
-        ],
-      }))
-
-      triggerAvatarFx('damage', `-${formatUsd(payload.amount)} / -${hpDmg} HP`, reason)
-      showToast({
-        tone: 'expense',
-        title: `¡Daño recibido! -${formatUsd(payload.amount)} (-${hpDmg} HP)`,
-        subtitle: reason,
+      const source = payload.expenseSource ?? 'bank'
+      const reason = payload.label.trim() || 'Gasto cotidiano'
+      const impact = Math.min(18, Math.max(5, Math.round(payload.amountUsd / 3)))
+      const acc = applyExpenseAccounting({
+        profile: data.profile,
+        debts: data.debts,
+        amountUsd: payload.amountUsd,
+        source,
+        cardDebtId: payload.cardDebtId,
+      })
+      const targetCard = acc.usedCard
+        ? acc.debts.find((d) => d.id === payload.cardDebtId)
+        : undefined
+      const sourceLabel = acc.usedCard
+        ? `Tarjeta: ${targetCard?.name ?? 'Crédito'}`
+        : source === 'cash'
+          ? 'Efectivo'
+          : 'Banco'
+      const txType: TransactionType = acc.usedCard ? 'card_expense' : 'ant_expense'
+      const txDesc = `-${formatUsd(payload.amountUsd)}${currencyNote} Gasto (${sourceLabel}) · ${reason}`
+      const newTx = appendLocalTx(txType, payload.amountUsd, txDesc, {
+        currency: payload.currency,
+        original_amount: payload.originalAmount,
+        payment_source: source,
+      })
+      const nextMonthly = [newTx, ...data.monthlyTransactions]
+      const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+      const nextMetrics = computeLifeMetrics(data.assets, acc.debts, nextMonthly, {
+        bankBalanceUsd: acc.profile.bank_balance_usd,
+        cashBalanceUsd: acc.profile.cash_balance_usd,
       })
 
-      if (dbConnected) {
+      setFinancialHealth((h) => Math.max(5, h - impact))
+      setData((prev) => ({
+        ...prev,
+        profile: { ...acc.profile, net_worth: nextMetrics.netWorth },
+        debts: acc.debts,
+        transactions: nextTransactions,
+        monthlyTransactions: nextMonthly,
+        progression: buildRealProgression(prev.snapshots, {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        }),
+      }))
+
+      triggerEventFeedback('warning', `-${formatUsd(payload.amountUsd)} · -${impact} salud`)
+      showToast({
+        tone: 'warning',
+        title: `Gasto registrado: -${formatUsd(payload.amountUsd)}`,
+        subtitle: `${reason} (${sourceLabel})`,
+      })
+
+      if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          await Promise.all([
-            insertTransactionRow(CHICHA_USER_ID, {
-              type: 'ant_expense',
-              amount: payload.amount,
-              description: txDesc,
-            }),
-            syncProfileProgress(CHICHA_USER_ID, {
-              current_level: data.profile.current_level,
-              current_xp: data.profile.current_xp,
-              net_worth: nextMetrics.netWorth,
-            }),
-          ])
+          await persistExpenseAtomic(activeUserId, {
+            source,
+            cardDebtId: acc.usedCard ? targetCard?.id : undefined,
+            cardNextTotal: acc.usedCard ? targetCard?.total_amount : undefined,
+            amountUsd: payload.amountUsd,
+            txType,
+            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            currency: payload.currency,
+            originalAmount: payload.originalAmount,
+            clientTxId,
+          })
         } catch (err) {
-          console.error('Supabase sync error on custom expense:', err)
+          await recoverSnapshotOnSyncError('gasto', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
     }
   }
 
-  // 6. INLINE ASSET UPDATE / DELETE
+  // 6. EDICIÓN Y BAJA DE ACTIVOS
   const handleUpdateAssetValue = async (assetId: string, newValue: number) => {
     const target = data.assets.find((a) => a.id === assetId)
     if (!target) return
@@ -795,43 +1216,48 @@ export default function LifeRpgDashboard() {
       a.id === assetId ? { ...a, value_amount: newValue } : a,
     )
     const txDesc = `Valuación actualizada: ${target.name} → ${formatUsd(newValue)}`
-    const nextTransactions = [appendLocalTx('asset_updated', newValue, txDesc), ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextTransactions)
+    const newTx = appendLocalTx('asset_updated', newValue, txDesc)
+    const nextMonthly = [newTx, ...data.monthlyTransactions]
+    const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+    const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
+      bankBalanceUsd,
+      cashBalanceUsd,
+    })
 
     setData((prev) => ({
       ...prev,
       profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
       assets: updatedAssets,
       transactions: nextTransactions,
-      progression: [
-        ...prev.progression,
-        {
-          label: 'Val.',
-          deudaTotal: nextMetrics.grossNegative,
-          activosTotales: nextMetrics.grossPositive,
-          netWorth: nextMetrics.netWorth,
-        },
-      ],
+      monthlyTransactions: nextMonthly,
+      progression: buildRealProgression(prev.snapshots, {
+        liquidityUsd: nextMetrics.totalLiquidity,
+        assetsUsd: nextMetrics.totalAssets,
+        debtsUsd: nextMetrics.totalDebt,
+        netWorthUsd: nextMetrics.netWorth,
+      }),
     }))
 
-    if (dbConnected) {
+    if (canPersistToDb) {
       setSyncing(true)
       try {
         await Promise.all([
           updateAssetRow(assetId, newValue),
-          syncProfileProgress(CHICHA_USER_ID, {
-            current_level: data.profile.current_level,
-            current_xp: data.profile.current_xp,
-            net_worth: nextMetrics.netWorth,
-          }),
-          insertTransactionRow(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, { net_worth: nextMetrics.netWorth }),
+          insertTransactionRow(activeUserId, {
             type: 'asset_updated',
             amount: newValue,
             description: txDesc,
           }),
+          upsertDailyFinancialSnapshot(activeUserId, {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          }),
         ])
       } catch (err) {
-        console.error('Supabase update asset error:', err)
+        console.error('Error actualizando activo:', err)
       } finally {
         setSyncing(false)
       }
@@ -842,44 +1268,49 @@ export default function LifeRpgDashboard() {
     const target = data.assets.find((a) => a.id === assetId)
     if (!target) return
     const updatedAssets = data.assets.filter((a) => a.id !== assetId)
-    const txDesc = `Loot removido: ${target.name} (-${formatUsd(target.value_amount)})`
-    const nextTransactions = [appendLocalTx('asset_removed', target.value_amount, txDesc), ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextTransactions)
+    const txDesc = `Activo quitado: ${target.name} (-${formatUsd(target.value_amount)})`
+    const newTx = appendLocalTx('asset_removed', target.value_amount, txDesc)
+    const nextMonthly = [newTx, ...data.monthlyTransactions]
+    const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
+    const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
+      bankBalanceUsd,
+      cashBalanceUsd,
+    })
 
     setData((prev) => ({
       ...prev,
       profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
       assets: updatedAssets,
       transactions: nextTransactions,
-      progression: [
-        ...prev.progression,
-        {
-          label: '-Loot',
-          deudaTotal: nextMetrics.grossNegative,
-          activosTotales: nextMetrics.grossPositive,
-          netWorth: nextMetrics.netWorth,
-        },
-      ],
+      monthlyTransactions: nextMonthly,
+      progression: buildRealProgression(prev.snapshots, {
+        liquidityUsd: nextMetrics.totalLiquidity,
+        assetsUsd: nextMetrics.totalAssets,
+        debtsUsd: nextMetrics.totalDebt,
+        netWorthUsd: nextMetrics.netWorth,
+      }),
     }))
 
-    if (dbConnected) {
+    if (canPersistToDb) {
       setSyncing(true)
       try {
         await Promise.all([
           deleteAssetRow(assetId),
-          syncProfileProgress(CHICHA_USER_ID, {
-            current_level: data.profile.current_level,
-            current_xp: data.profile.current_xp,
-            net_worth: nextMetrics.netWorth,
-          }),
-          insertTransactionRow(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, { net_worth: nextMetrics.netWorth }),
+          insertTransactionRow(activeUserId, {
             type: 'asset_removed',
             amount: target.value_amount,
             description: txDesc,
           }),
+          upsertDailyFinancialSnapshot(activeUserId, {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          }),
         ])
       } catch (err) {
-        console.error('Supabase delete asset error:', err)
+        console.error('Error eliminando activo:', err)
       } finally {
         setSyncing(false)
       }
@@ -889,35 +1320,39 @@ export default function LifeRpgDashboard() {
   const handleResetWeek = async () => {
     setEnergyPct((prev) => Math.max(50, prev - 15))
     const txDesc = `Nueva semana SportClub iniciada (0/${WEEKLY_WORKOUT_GOAL} sesiones)`
+    const newTx = appendLocalTx('workout_checkin', 0, txDesc)
     setData((prev) => ({
       ...prev,
       physical: { ...prev.physical, sportclub_sessions_week: 0 },
-      transactions: [appendLocalTx('workout_checkin', 0, txDesc), ...prev.transactions],
+      transactions: [newTx, ...prev.transactions].slice(0, 80),
+      monthlyTransactions: [newTx, ...prev.monthlyTransactions],
     }))
 
-    if (dbConnected) {
+    if (canPersistToDb) {
       try {
         await updatePhysicalStatsRow(data.physical.id, { sportclub_sessions_week: 0 })
       } catch (err) {
-        console.error('Supabase reset week error:', err)
+        console.error('Error reiniciando semana física:', err)
       }
     }
   }
 
   const handleUpdateWeight = async (currentKg: number, targetKg: number) => {
     const txDesc = `Peso actualizado: ${currentKg.toFixed(1)} kg (Objetivo: ${targetKg.toFixed(1)} kg)`
+    const newTx = appendLocalTx('weight_update', currentKg, txDesc)
     setData((prev) => ({
       ...prev,
       physical: { ...prev.physical, weight_kg: currentKg, target_weight_kg: targetKg },
-      transactions: [appendLocalTx('weight_update', currentKg, txDesc), ...prev.transactions],
+      transactions: [newTx, ...prev.transactions].slice(0, 80),
+      monthlyTransactions: [newTx, ...prev.monthlyTransactions],
     }))
     showToast({
-      tone: 'physical',
+      tone: 'habit',
       title: `Peso actualizado: ${currentKg.toFixed(1)} kg`,
       subtitle: `Objetivo en ${targetKg.toFixed(1)} kg`,
     })
 
-    if (dbConnected) {
+    if (canPersistToDb) {
       setSyncing(true)
       try {
         await Promise.all([
@@ -925,57 +1360,115 @@ export default function LifeRpgDashboard() {
             weight_kg: currentKg,
             target_weight_kg: targetKg,
           }),
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: 'weight_update',
             amount: currentKg,
             description: txDesc,
           }),
         ])
       } catch (err) {
-        console.error('Supabase weight update error:', err)
+        console.error('Error actualizando peso:', err)
       } finally {
         setSyncing(false)
       }
     }
   }
 
+  if (strictAuthEnabled && !isSandbox && authBlockReason) {
+    return (
+      <AuthGatePanel
+        reason={authBlockReason}
+        onSignedIn={() => setAuthRefreshNonce((n) => n + 1)}
+      />
+    )
+  }
+
   return (
-    <div className="min-h-screen bg-[#0f1115] text-slate-100">
+    <div className="min-h-screen overflow-x-hidden bg-[#0f1115] text-slate-100">
       <TopBar
-        totalAssets={metrics.grossPositive}
-        totalDebt={metrics.grossNegative}
+        availableMoney={metrics.availableMoney}
+        totalDebt={metrics.totalDebt}
         netWorth={metrics.netWorth}
         syncing={syncing}
         dbConnected={dbConnected}
+        isSandbox={isSandbox}
+        canSignOut={Boolean(strictAuthEnabled && authenticatedOwnerId && !isSandbox)}
+        onSignOut={handleSignOut}
+        onOpenInitialSetup={() => setInitialSetupOpen(true)}
         onOpenIncome={() => setQuickModal({ mode: 'income', targetDebt: null })}
         onOpenExpense={() => setQuickModal({ mode: 'expense', targetDebt: null })}
-        onOpenAddBoss={() => setQuickModal({ mode: 'boss', targetDebt: null })}
+        onOpenAddDebt={() => setQuickModal({ mode: 'debt', targetDebt: null })}
       />
 
+      {/* Aviso de Preview aislada (cero escrituras en producción) */}
+      {isSandbox && (
+        <div className="border-b border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-center font-mono-num text-[11px] leading-snug text-amber-200 sm:px-4">
+          <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
+            <FlaskConical className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <span>
+              Entorno de Preview aislado con datos sintéticos · Ninguna acción modifica tu base de producción.
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* Advertencia visible obligatoria mientras la autenticación privada esté diferida */}
+      {!isSandbox && !strictAuthEnabled && (
+        <div
+          role="status"
+          className="border-b border-[#ff2e55]/35 bg-[#ff2e55]/10 px-3 py-2 text-center font-mono-num text-[11px] leading-snug text-amber-100 sm:px-4"
+        >
+          <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#ff5c7c]" />
+            <span>
+              Acceso temporal sin autenticación privada · Este entorno aún no es privado. Usá
+              únicamente datos de prueba no sensibles hasta activar Supabase Auth + RLS.
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* Aviso de carga inicial / error de sincronización */}
+      {initialLoading && (
+        <div className="border-b border-white/[0.06] bg-[#14171e] px-4 py-2 text-center font-mono-num text-[11px] text-slate-300">
+          <span className="inline-flex items-center gap-2">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00e5ff]" />
+            Cargando estado financiero...
+          </span>
+        </div>
+      )}
+
+      {syncError && (
+        <div className="border-b border-[#ff2e55]/30 bg-[#ff2e55]/10 px-4 py-2 text-center font-mono-num text-[11px] text-[#ff8aa0]">
+          {syncError}
+        </div>
+      )}
+
+      {/* Notificación flotante */}
       {toast && (
-        <div className="animate-toast-in fixed bottom-5 right-5 z-40 max-w-sm">
+        <div className="animate-toast-in fixed bottom-5 left-4 right-4 z-40 sm:left-auto sm:right-5 sm:max-w-sm">
           <div
             className={`flex items-start gap-3 rounded-xl border px-4 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.85)] backdrop-blur-md ${
-              toast.tone === 'expense'
+              toast.tone === 'warning'
                 ? 'border-[#ff2e55]/65 bg-[#1b0e13]/95 text-[#ff6b85]'
-                : toast.tone === 'physical'
+                : toast.tone === 'habit'
                   ? 'border-sky-400/60 bg-[#0d1722]/95 text-sky-300'
-                  : toast.tone === 'victory' || toast.tone === 'level'
+                  : toast.tone === 'positive' || toast.tone === 'levelUp'
                     ? 'border-[#00ff9d]/60 bg-[#0d1917]/95 text-[#00ff9d]'
                     : 'border-[#00e5ff]/45 bg-[#0f1720]/95 text-[#00e5ff]'
             }`}
           >
             <div className="mt-0.5 shrink-0">
-              {toast.tone === 'victory' ? (
-                <Trophy className="h-4 w-4" />
-              ) : toast.tone === 'level' ? (
+              {toast.tone === 'levelUp' ? (
                 <Sparkles className="h-4 w-4" />
-              ) : toast.tone === 'physical' ? (
+              ) : toast.tone === 'habit' ? (
                 <Dumbbell className="h-4 w-4" />
-              ) : toast.tone === 'expense' ? (
+              ) : toast.tone === 'warning' ? (
                 <AlertTriangle className="h-4 w-4 text-[#ff2e55]" />
+              ) : toast.tone === 'income' ? (
+                <TrendingUp className="h-4 w-4" />
               ) : (
-                <Swords className="h-4 w-4" />
+                <CheckCircle2 className="h-4 w-4" />
               )}
             </div>
             <div>
@@ -986,80 +1479,95 @@ export default function LifeRpgDashboard() {
         </div>
       )}
 
-      <main className="mx-auto max-w-[1440px] space-y-6 px-4 py-6 sm:px-6 lg:py-7">
-        {/* 1. HERO SECTION PROTAGONISTA: Nivel/XP + Avatar Interactivo Framer Motion + Net Worth */}
+      {/* JERARQUÍA DEL DASHBOARD (ESCRITORIO Y MÓVIL):
+          1. CHICHA y progresión financiera
+          2. Dinero disponible y patrimonio neto
+          3. Ingresos y gastos
+          4. Deudas
+          5. Activos
+          6. Evolución financiera (snapshots reales)
+          7. Historial de movimientos
+          8. Estado físico y hábitos (siempre al final)
+      */}
+      <main className="mx-auto max-w-[1440px] space-y-6 px-3 py-5 sm:px-6 lg:py-7">
+        {/* 1 & 2. PERSONAJE CHICHA, PROGRESIÓN FINANCIERA, DINERO DISPONIBLE Y PATRIMONIO NETO */}
         <HeroSection
           profile={data.profile}
-          physical={data.physical}
+          chichaState={derivedChichaState}
+          previewStateOverride={previewStateOverride}
+          onPreviewStateChange={setPreviewStateOverride}
+          showStatePreviewControls={showStatePreviewControls}
+          onOpenInitialSetup={() => setInitialSetupOpen(true)}
           metrics={metrics}
-          characterHp={characterHp}
-          energyPct={energyPct}
-          avatarFx={avatarFx}
+          financialHealth={financialHealth}
+          eventFeedback={eventFeedback}
         />
 
-        {/* 2. CASH FLOW REAL: INGRESOS MENSUALES + GASTOS HORMIGA (DAÑO HP) */}
+        {/* 3. INGRESOS Y GASTOS (FLUJO DE DINERO DEL MES) */}
         <CashFlowDeck
-          totalIncome={metrics.totalIncome}
-          totalExpenses={metrics.totalExpenses}
+          totalIncome={metrics.monthlyIncome}
+          totalExpenses={metrics.monthlyExpenses}
           onTriggerIncomePreset={handleTriggerIncomePreset}
-          onTriggerAntExpense={handleTriggerAntExpense}
+          onTriggerExpensePreset={handleTriggerExpensePreset}
           onOpenCustomIncome={() => setQuickModal({ mode: 'income', targetDebt: null })}
           onOpenCustomExpense={() => setQuickModal({ mode: 'expense', targetDebt: null })}
         />
 
-        {/* 3. ESTADO FÍSICO & MOTOR DE HÁBITOS (+XP) */}
-        <PhysicalStatusPanel
-          physical={data.physical}
-          energyPct={energyPct}
-          onTriggerHabit={handleTriggerHabit}
-          onResetWeek={handleResetWeek}
-          onUpdateWeight={handleUpdateWeight}
-        />
-
-        {/* 4. BALANCE RPG: JEFES ACTIVOS (DEUDAS) + MIS ACTIVOS (LOOT) */}
+        {/* 4 & 5. DEUDAS Y ACTIVOS */}
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
+          {/* 4. Deudas */}
           <section className="space-y-4 xl:col-span-7">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff4d6d]">
-                  <Skull className="h-4 w-4" />
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff4d6d]">
+                  <CreditCard className="h-4 w-4" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-display text-lg font-bold tracking-tight text-white sm:text-xl">
-                      Jefes Activos (Deudas)
+                      Deudas
                     </h2>
                     <span className="font-mono-num rounded-md border border-[#ff2e55]/35 bg-[#ff2e55]/10 px-2 py-0.5 text-[11px] font-bold text-[#ff5c7c]">
-                      {activeBosses.length} EN COMBATE
+                      {activeDebts.length} {activeDebts.length === 1 ? 'activa' : 'activas'}
                     </span>
                   </div>
                   <p className="font-mono-num text-[11px] text-slate-400">
-                    PASIVOS EN USD // CADA GOLPE REDUCE HP, SUBE XP Y MEJORA TU NET WORTH
+                    Deudas personales, tarjetas y préstamos · Cada pago descuenta caja y reduce saldo
                   </p>
                 </div>
               </div>
 
-              {activeBosses.length === 0 && (
+              {activeDebts.length === 0 && data.debts.length > 0 && (
                 <div className="flex items-center gap-2 rounded-xl border border-[#00ff9d]/40 bg-[#00ff9d]/10 px-3 py-1.5 font-mono-num text-xs font-semibold text-[#00ff9d]">
                   <ShieldCheck className="h-4 w-4" />
-                  <span>DEUDA CERO ALCANZADA</span>
+                  <span>Todas las deudas saldadas</span>
                 </div>
               )}
             </div>
 
-            <div className="space-y-3.5">
-              {orderedBosses.map((debt) => (
-                <BossCard
-                  key={debt.id}
-                  debt={debt}
-                  onAttack={(target) => setSelectedDebt(target)}
-                  onRegenHp={(target) => setQuickModal({ mode: 'boss-regen', targetDebt: target })}
-                  hitEffect={hitEffect}
-                />
-              ))}
-            </div>
+            {orderedDebts.length === 0 ? (
+              <div className="neu-panel rounded-2xl p-6 text-center text-sm text-slate-400">
+                No tenés deudas registradas. Podés sumar una desde el botón{' '}
+                <strong className="text-slate-200">&quot;Nueva deuda&quot;</strong> en la barra superior.
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {orderedDebts.map((debt) => (
+                  <DebtCard
+                    key={debt.id}
+                    debt={debt}
+                    onPayDebt={(target) => setSelectedDebt(target)}
+                    onIncreaseDebt={(target) =>
+                      setQuickModal({ mode: 'debt-increase', targetDebt: target })
+                    }
+                    paymentEffect={paymentEffect}
+                  />
+                ))}
+              </div>
+            )}
           </section>
 
+          {/* 5. Activos */}
           <div className="xl:col-span-5">
             <AssetsPanel
               assets={data.assets}
@@ -1071,26 +1579,48 @@ export default function LifeRpgDashboard() {
           </div>
         </div>
 
-        {/* 5. GRÁFICO DE 3 LÍNEAS + HISTORIAL DE BATALLA */}
+        {/* 6 & 7. EVOLUCIÓN FINANCIERA E HISTORIAL DE MOVIMIENTOS */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-7">
             <ProgressionChart data={data.progression} />
           </div>
           <div className="lg:col-span-5">
-            <BattleLog entries={data.transactions} />
+            <MovementLog entries={data.transactions} />
           </div>
         </div>
+
+        {/* 8. ESTADO FÍSICO Y HÁBITOS (SIEMPRE AL FINAL) */}
+        <PhysicalStatusPanel
+          physical={data.physical}
+          energyPct={energyPct}
+          onTriggerHabit={handleTriggerHabit}
+          onResetWeek={handleResetWeek}
+          onUpdateWeight={handleUpdateWeight}
+        />
       </main>
 
-      <AttackModal
+      <InitialSetupModal
+        open={initialSetupOpen}
+        initialBankUsd={bankBalanceUsd}
+        initialCashUsd={cashBalanceUsd}
+        initialRate={usdArsRate}
+        onClose={() => setInitialSetupOpen(false)}
+        onSave={handleSaveInitialBalances}
+      />
+
+      <PayDebtModal
         debt={selectedDebt}
+        bankBalanceUsd={bankBalanceUsd}
+        cashBalanceUsd={cashBalanceUsd}
         onClose={() => setSelectedDebt(null)}
-        onConfirm={handleConfirmAttack}
+        onConfirm={handleConfirmDebtPayment}
       />
 
       <QuickEventModal
         mode={quickModal.mode}
         targetDebt={quickModal.targetDebt}
+        activeDebts={activeDebts}
+        usdArsRate={usdArsRate}
         onClose={() => setQuickModal({ mode: null, targetDebt: null })}
         onSubmit={handleQuickSubmit}
       />
