@@ -3,11 +3,7 @@
 import {
   Activity,
   Cloud,
-  CloudOff,
-  LogIn,
-  LogOut,
   Plus,
-  RotateCcw,
   ShieldAlert,
   Swords,
   TrendingUp,
@@ -18,37 +14,27 @@ interface TopBarProps {
   totalAssets: number
   totalDebt: number
   netWorth: number
-  syncMode: 'supabase' | 'demo'
   syncing: boolean
-  userEmail: string | null
-  supabaseEnabled: boolean
+  dbConnected: boolean
   onOpenIncome: () => void
   onOpenExpense: () => void
   onOpenAddBoss: () => void
-  onOpenAuth: () => void
-  onSignOut: () => void
-  onResetDemo: () => void
 }
 
 export default function TopBar({
   totalAssets,
   totalDebt,
   netWorth,
-  syncMode,
   syncing,
-  userEmail,
-  supabaseEnabled,
+  dbConnected,
   onOpenIncome,
   onOpenExpense,
   onOpenAddBoss,
-  onOpenAuth,
-  onSignOut,
-  onResetDemo,
 }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-[#0f1115]/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        {/* Brand */}
+        {/* Brand — zero auth UI, direct Chicha personal dashboard */}
         <div className="flex items-center gap-3">
           <div className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-[#00ff9d]/35 bg-[#00ff9d]/10 shadow-[0_0_20px_rgba(0,255,157,0.16)]">
             <Swords className="h-5 w-5 text-[#00ff9d]" />
@@ -63,35 +49,23 @@ export default function TopBar({
                 LIFE RPG
               </h1>
               <span className="font-mono-num rounded border border-[#00e5ff]/30 bg-[#00e5ff]/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[#00e5ff]">
-                DEBT SLAYER
+                CHICHA EDITION
               </span>
-              <span
-                className={`font-mono-num inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-bold tracking-wider ${
-                  syncMode === 'supabase'
-                    ? 'border-[#00ff9d]/40 bg-[#00ff9d]/10 text-[#00ff9d]'
-                    : 'border-amber-400/35 bg-amber-400/10 text-amber-300'
-                }`}
-              >
-                {syncMode === 'supabase' ? (
+              {dbConnected && (
+                <span className="font-mono-num inline-flex items-center gap-1 rounded border border-[#00ff9d]/35 bg-[#00ff9d]/10 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-[#00ff9d]">
                   <Cloud className="h-2.5 w-2.5" />
-                ) : (
-                  <CloudOff className="h-2.5 w-2.5" />
-                )}
-                {syncing
-                  ? 'SYNC...'
-                  : syncMode === 'supabase'
-                    ? 'SUPABASE LIVE'
-                    : 'DEMO LOCAL'}
-              </span>
+                  {syncing ? 'GUARDANDO...' : 'DB SYNC'}
+                </span>
+              )}
             </div>
             <p className="font-mono-num flex items-center gap-1.5 text-[11px] text-slate-400">
               <Activity className="h-3 w-3 text-[#00ff9d]" />
-              <span>NET WORTH (USD), LOOT &amp; VITALIDAD</span>
+              <span>DEBT SLAYER // NET WORTH, LOOT &amp; VITALIDAD</span>
             </p>
           </div>
         </div>
 
-        {/* Ticker Strip */}
+        {/* Financial Ticker */}
         <div className="hidden items-center gap-5 rounded-xl border border-white/[0.05] bg-[#14171e] px-4 py-2 xl:flex">
           <div className="flex items-center gap-2">
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-500">
@@ -108,7 +82,7 @@ export default function TopBar({
           <div className="h-4 w-px bg-white/10" />
           <div className="flex items-center gap-2">
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-500">
-              LOOT
+              ACT+ING
             </span>
             <span className="font-mono-num text-sm font-semibold text-[#00ff9d]">
               {formatUsd(totalAssets)}
@@ -117,7 +91,7 @@ export default function TopBar({
           <div className="h-4 w-px bg-white/10" />
           <div className="flex items-center gap-2">
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-500">
-              DEUDA
+              DEU+GAS
             </span>
             <span className="font-mono-num text-sm font-semibold text-[#ff2e55]">
               {formatUsd(totalDebt)}
@@ -125,7 +99,7 @@ export default function TopBar({
           </div>
         </div>
 
-        {/* Tactical Actions */}
+        {/* Tactical Quick Actions */}
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -153,39 +127,6 @@ export default function TopBar({
             <Plus className="h-3.5 w-3.5 text-slate-400" />
             <span className="hidden sm:inline">Nuevo Jefe</span>
           </button>
-
-          {supabaseEnabled &&
-            (userEmail ? (
-              <button
-                type="button"
-                onClick={onSignOut}
-                title={`Cerrar sesión (${userEmail})`}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#00ff9d]/30 bg-[#00ff9d]/10 px-2.5 py-1.5 text-xs font-medium text-[#00ff9d] transition hover:bg-[#00ff9d]/20"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Salir</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#00ff9d]/45 bg-[#00ff9d]/12 px-2.5 py-1.5 text-xs font-semibold text-[#00ff9d] transition hover:bg-[#00ff9d]/22"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                <span>Conectar Cuenta</span>
-              </button>
-            ))}
-
-          {syncMode === 'demo' && (
-            <button
-              type="button"
-              onClick={onResetDemo}
-              title="Restaurar datos de demo"
-              className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-white/[0.07] bg-[#161920] p-1.5 text-slate-400 transition hover:border-white/20 hover:text-slate-100"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
       </div>
     </header>

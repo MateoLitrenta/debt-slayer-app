@@ -12,7 +12,6 @@ import {
 } from 'lucide-react'
 import AssetsPanel from '@/components/AssetsPanel'
 import AttackModal from '@/components/AttackModal'
-import AuthModal from '@/components/AuthModal'
 import BattleLog from '@/components/BattleLog'
 import BossCard from '@/components/BossCard'
 import CashFlowDeck from '@/components/CashFlowDeck'
@@ -33,6 +32,7 @@ import {
   updatePhysicalStatsRow,
 } from '@/lib/lifeRpgService'
 import {
+  DEMO_USER_ID,
   WEEKLY_WORKOUT_GOAL,
   applyXpProgression,
   calculateAttackXp,
@@ -45,7 +45,10 @@ import {
   type IncomePreset,
 } from '@/lib/rpgLogic'
 import type { DashboardSnapshot, DebtRow, TransactionRow, TransactionType } from '@/types/database'
-import { getSupabaseClient, isSupabaseConfigured } from '@/utils/supabase/client'
+import { isSupabaseConfigured } from '@/utils/supabase/client'
+
+// Dashboard personal de Chicha: usuario activo fijo, conexión 100% silenciosa con Supabase
+const CHICHA_USER_ID = DEMO_USER_ID
 
 interface ToastState {
   id: number
@@ -58,11 +61,8 @@ export default function LifeRpgDashboard() {
   const [data, setData] = useState<DashboardSnapshot>(() => createInitialDemoSnapshot())
   const [characterHp, setCharacterHp] = useState(86)
   const [energyPct, setEnergyPct] = useState(74)
-  const [syncMode, setSyncMode] = useState<'supabase' | 'demo'>('demo')
+  const [dbConnected, setDbConnected] = useState(false)
   const [syncing, setSyncing] = useState(false)
-  const [authUserId, setAuthUserId] = useState<string | null>(null)
-  const [userEmail, setUserEmail] = useState<string | null>(null)
-  const [authModalOpen, setAuthModalOpen] = useState(false)
 
   const [selectedDebt, setSelectedDebt] = useState<DebtRow | null>(null)
   const [quickModal, setQuickModal] = useState<{
@@ -87,8 +87,6 @@ export default function LifeRpgDashboard() {
 
   const [toast, setToast] = useState<ToastState | null>(null)
 
-  const supabaseEnabled = isSupabaseConfigured()
-
   const showToast = useCallback((next: Omit<ToastState, 'id'>) => {
     const id = Date.now()
     setToast({ id, ...next })
@@ -108,48 +106,32 @@ export default function LifeRpgDashboard() {
     [],
   )
 
-  const loadFromSupabase = useCallback(async () => {
-    const client = getSupabaseClient()
-    if (!client) return
-    setSyncing(true)
-    try {
-      const {
-        data: { user },
-      } = await client.auth.getUser()
+  // Carga invisible y directa del perfil de Chicha desde Supabase (sin pantalla de login)
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return
+    let active = true
 
-      if (!user) {
-        setAuthUserId(null)
-        setUserEmail(null)
-        setSyncMode('demo')
-        return
+    async function hydrateChicha() {
+      setSyncing(true)
+      try {
+        const snapshot = await fetchSupabaseDashboard(CHICHA_USER_ID)
+        if (!active) return
+        setData(snapshot)
+        setEnergyPct(Math.min(100, 50 + snapshot.physical.sportclub_sessions_week * 10))
+        setDbConnected(true)
+      } catch (err) {
+        console.error('Supabase silent hydrate fallback:', err)
+        if (active) setDbConnected(false)
+      } finally {
+        if (active) setSyncing(false)
       }
+    }
 
-      setAuthUserId(user.id)
-      setUserEmail(user.email ?? null)
-      const snapshot = await fetchSupabaseDashboard(user.id)
-      setData(snapshot)
-      setEnergyPct(Math.min(100, 50 + snapshot.physical.sportclub_sessions_week * 10))
-      setSyncMode('supabase')
-    } catch (err) {
-      console.error('Supabase fetch fallback -> demo mode:', err)
-      setSyncMode('demo')
-    } finally {
-      setSyncing(false)
+    hydrateChicha()
+    return () => {
+      active = false
     }
   }, [])
-
-  useEffect(() => {
-    if (!supabaseEnabled) return
-    loadFromSupabase()
-    const client = getSupabaseClient()
-    if (!client) return
-    const {
-      data: { subscription },
-    } = client.auth.onAuthStateChange(() => {
-      loadFromSupabase()
-    })
-    return () => subscription.unsubscribe()
-  }, [supabaseEnabled, loadFromSupabase])
 
   const metrics = computeLifeMetrics(data.assets, data.debts, data.transactions)
   const activeBosses = data.debts.filter((d) => getDebtRemaining(d) > 0 && d.is_active)
@@ -162,7 +144,7 @@ export default function LifeRpgDashboard() {
     description: string,
   ): TransactionRow => ({
     id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    user_id: authUserId ?? data.profile.id,
+    user_id: CHICHA_USER_ID,
     type,
     amount,
     description,
@@ -216,16 +198,16 @@ export default function LifeRpgDashboard() {
       subtitle: `${preset.label} · +${xpGain} XP · Net Worth actualizado`,
     })
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       setSyncing(true)
       try {
         await Promise.all([
-          insertTransactionRow(authUserId, {
+          insertTransactionRow(CHICHA_USER_ID, {
             type: txType,
             amount: amountUsd,
             description: txDesc,
           }),
-          syncProfileProgress(authUserId, {
+          syncProfileProgress(CHICHA_USER_ID, {
             current_level: nextLevel,
             current_xp: nextXp,
             net_worth: nextMetrics.netWorth,
@@ -239,7 +221,7 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  // 2. GASTOS HORMIGA (Burger Couple, Sushi Crunch, Mi Gusto, Fernet Rappi) -> Daño al HP + Glitch Rojo
+  // 2. GASTOS HORMIGA -> Daño HP + Shake violento + Glitch Rojo
   const handleTriggerAntExpense = async (preset: AntExpensePreset) => {
     const txDesc = `-${formatUsd(preset.amountUsd)} Daño HP (-${preset.hpDamage} HP) · ${preset.label} (${preset.detail})`
     const newTx = appendLocalTx('ant_expense', preset.amountUsd, txDesc)
@@ -272,16 +254,16 @@ export default function LifeRpgDashboard() {
       subtitle: `${preset.label} · ${preset.detail}`,
     })
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       setSyncing(true)
       try {
         await Promise.all([
-          insertTransactionRow(authUserId, {
+          insertTransactionRow(CHICHA_USER_ID, {
             type: 'ant_expense',
             amount: preset.amountUsd,
             description: txDesc,
           }),
-          syncProfileProgress(authUserId, {
+          syncProfileProgress(CHICHA_USER_ID, {
             current_level: data.profile.current_level,
             current_xp: data.profile.current_xp,
             net_worth: nextMetrics.netWorth,
@@ -295,7 +277,7 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  // 3. MOTOR DE HÁBITOS (+XP: SportClub, Alto Nono, Club Champagnat, Running, Cocina en casa)
+  // 3. MOTOR DE HÁBITOS (+XP) -> Salto positivo + Brillo verde neón
   const handleTriggerHabit = async (habit: HabitPreset) => {
     const nextSessions = habit.countsAsSportClub
       ? data.physical.sportclub_sessions_week + 1
@@ -341,16 +323,16 @@ export default function LifeRpgDashboard() {
       subtitle: `+${habit.hpHeal} HP recuperados · Energía al ${nextEnergy}%`,
     })
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       setSyncing(true)
       try {
         const ops: Array<Promise<unknown>> = [
-          insertTransactionRow(authUserId, {
+          insertTransactionRow(CHICHA_USER_ID, {
             type: txType,
             amount: totalXp,
             description: txDesc,
           }),
-          syncProfileProgress(authUserId, {
+          syncProfileProgress(CHICHA_USER_ID, {
             current_level: nextLevel,
             current_xp: nextXp,
             net_worth: metrics.netWorth,
@@ -440,17 +422,17 @@ export default function LifeRpgDashboard() {
       subtitle: `${target.name} · +${xpGain} XP`,
     })
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       setSyncing(true)
       try {
         await Promise.all([
           updateDebtRow(debtId, { paid_amount: nextPaid, is_active: !bossSlain }),
-          syncProfileProgress(authUserId, {
+          syncProfileProgress(CHICHA_USER_ID, {
             current_level: nextLevel,
             current_xp: nextXp,
             net_worth: nextMetrics.netWorth,
           }),
-          insertTransactionRow(authUserId, {
+          insertTransactionRow(CHICHA_USER_ID, {
             type: 'debt_attack',
             amount: effectiveDamage,
             description: txDescription,
@@ -480,7 +462,7 @@ export default function LifeRpgDashboard() {
       )
       const tempAsset = {
         id: `asset-${Date.now()}`,
-        user_id: authUserId ?? data.profile.id,
+        user_id: CHICHA_USER_ID,
         name: payload.label.trim(),
         value_amount: payload.amount,
         asset_category: payload.category,
@@ -518,10 +500,10 @@ export default function LifeRpgDashboard() {
         subtitle: `+${formatUsd(payload.amount)} al Net Worth · +${xpGain} XP`,
       })
 
-      if (syncMode === 'supabase' && authUserId) {
+      if (dbConnected) {
         setSyncing(true)
         try {
-          const inserted = await insertAssetRow(authUserId, {
+          const inserted = await insertAssetRow(CHICHA_USER_ID, {
             name: tempAsset.name,
             value_amount: tempAsset.value_amount,
             asset_category: tempAsset.asset_category,
@@ -533,12 +515,12 @@ export default function LifeRpgDashboard() {
             }))
           }
           await Promise.all([
-            syncProfileProgress(authUserId, {
+            syncProfileProgress(CHICHA_USER_ID, {
               current_level: nextLevel,
               current_xp: nextXp,
               net_worth: nextMetrics.netWorth,
             }),
-            insertTransactionRow(authUserId, {
+            insertTransactionRow(CHICHA_USER_ID, {
               type: 'asset_added',
               amount: payload.amount,
               description: txDesc,
@@ -556,7 +538,7 @@ export default function LifeRpgDashboard() {
     if (mode === 'boss') {
       const tempDebt: DebtRow = {
         id: `debt-${Date.now()}`,
-        user_id: authUserId ?? data.profile.id,
+        user_id: CHICHA_USER_ID,
         name: payload.label.trim(),
         total_amount: payload.amount,
         paid_amount: 0,
@@ -591,10 +573,10 @@ export default function LifeRpgDashboard() {
         subtitle: `-${formatUsd(payload.amount)} al Net Worth`,
       })
 
-      if (syncMode === 'supabase' && authUserId) {
+      if (dbConnected) {
         setSyncing(true)
         try {
-          const inserted = await insertDebtRow(authUserId, {
+          const inserted = await insertDebtRow(CHICHA_USER_ID, {
             name: tempDebt.name,
             total_amount: tempDebt.total_amount,
           })
@@ -605,12 +587,12 @@ export default function LifeRpgDashboard() {
             }))
           }
           await Promise.all([
-            syncProfileProgress(authUserId, {
+            syncProfileProgress(CHICHA_USER_ID, {
               current_level: data.profile.current_level,
               current_xp: data.profile.current_xp,
               net_worth: nextMetrics.netWorth,
             }),
-            insertTransactionRow(authUserId, {
+            insertTransactionRow(CHICHA_USER_ID, {
               type: 'debt_increase',
               amount: payload.amount,
               description: txDesc,
@@ -663,17 +645,17 @@ export default function LifeRpgDashboard() {
         subtitle: `${target.name} (${reason})`,
       })
 
-      if (syncMode === 'supabase' && authUserId) {
+      if (dbConnected) {
         setSyncing(true)
         try {
           await Promise.all([
             updateDebtRow(target.id, { total_amount: nextTotal, is_active: true }),
-            syncProfileProgress(authUserId, {
+            syncProfileProgress(CHICHA_USER_ID, {
               current_level: data.profile.current_level,
               current_xp: data.profile.current_xp,
               net_worth: nextMetrics.netWorth,
             }),
-            insertTransactionRow(authUserId, {
+            insertTransactionRow(CHICHA_USER_ID, {
               type: 'debt_increase',
               amount: payload.amount,
               description: txDesc,
@@ -727,16 +709,16 @@ export default function LifeRpgDashboard() {
         subtitle: `${source} · +${xpGain} XP`,
       })
 
-      if (syncMode === 'supabase' && authUserId) {
+      if (dbConnected) {
         setSyncing(true)
         try {
           await Promise.all([
-            insertTransactionRow(authUserId, {
+            insertTransactionRow(CHICHA_USER_ID, {
               type: 'extra_income',
               amount: payload.amount,
               description: txDesc,
             }),
-            syncProfileProgress(authUserId, {
+            syncProfileProgress(CHICHA_USER_ID, {
               current_level: nextLevel,
               current_xp: nextXp,
               net_worth: nextMetrics.netWorth,
@@ -781,16 +763,16 @@ export default function LifeRpgDashboard() {
         subtitle: reason,
       })
 
-      if (syncMode === 'supabase' && authUserId) {
+      if (dbConnected) {
         setSyncing(true)
         try {
           await Promise.all([
-            insertTransactionRow(authUserId, {
+            insertTransactionRow(CHICHA_USER_ID, {
               type: 'ant_expense',
               amount: payload.amount,
               description: txDesc,
             }),
-            syncProfileProgress(authUserId, {
+            syncProfileProgress(CHICHA_USER_ID, {
               current_level: data.profile.current_level,
               current_xp: data.profile.current_xp,
               net_worth: nextMetrics.netWorth,
@@ -832,17 +814,17 @@ export default function LifeRpgDashboard() {
       ],
     }))
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       setSyncing(true)
       try {
         await Promise.all([
           updateAssetRow(assetId, newValue),
-          syncProfileProgress(authUserId, {
+          syncProfileProgress(CHICHA_USER_ID, {
             current_level: data.profile.current_level,
             current_xp: data.profile.current_xp,
             net_worth: nextMetrics.netWorth,
           }),
-          insertTransactionRow(authUserId, {
+          insertTransactionRow(CHICHA_USER_ID, {
             type: 'asset_updated',
             amount: newValue,
             description: txDesc,
@@ -880,17 +862,17 @@ export default function LifeRpgDashboard() {
       ],
     }))
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       setSyncing(true)
       try {
         await Promise.all([
           deleteAssetRow(assetId),
-          syncProfileProgress(authUserId, {
+          syncProfileProgress(CHICHA_USER_ID, {
             current_level: data.profile.current_level,
             current_xp: data.profile.current_xp,
             net_worth: nextMetrics.netWorth,
           }),
-          insertTransactionRow(authUserId, {
+          insertTransactionRow(CHICHA_USER_ID, {
             type: 'asset_removed',
             amount: target.value_amount,
             description: txDesc,
@@ -913,7 +895,7 @@ export default function LifeRpgDashboard() {
       transactions: [appendLocalTx('workout_checkin', 0, txDesc), ...prev.transactions],
     }))
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       try {
         await updatePhysicalStatsRow(data.physical.id, { sportclub_sessions_week: 0 })
       } catch (err) {
@@ -935,7 +917,7 @@ export default function LifeRpgDashboard() {
       subtitle: `Objetivo en ${targetKg.toFixed(1)} kg`,
     })
 
-    if (syncMode === 'supabase' && authUserId) {
+    if (dbConnected) {
       setSyncing(true)
       try {
         await Promise.all([
@@ -943,7 +925,7 @@ export default function LifeRpgDashboard() {
             weight_kg: currentKg,
             target_weight_kg: targetKg,
           }),
-          insertTransactionRow(authUserId, {
+          insertTransactionRow(CHICHA_USER_ID, {
             type: 'weight_update',
             amount: currentKg,
             description: txDesc,
@@ -957,43 +939,17 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  const handleSignOut = async () => {
-    const client = getSupabaseClient()
-    if (!client) return
-    await client.auth.signOut()
-    setData(createInitialDemoSnapshot())
-    setSyncMode('demo')
-    setAuthUserId(null)
-    setUserEmail(null)
-  }
-
-  const handleResetDemo = () => {
-    setData(createInitialDemoSnapshot())
-    setCharacterHp(86)
-    setEnergyPct(74)
-    showToast({
-      tone: 'income',
-      title: 'Demo local restaurada',
-      subtitle: 'Chicha · Nivel 1 · Activos + Ingresos − Deudas + Gastos',
-    })
-  }
-
   return (
     <div className="min-h-screen bg-[#0f1115] text-slate-100">
       <TopBar
         totalAssets={metrics.grossPositive}
         totalDebt={metrics.grossNegative}
         netWorth={metrics.netWorth}
-        syncMode={syncMode}
         syncing={syncing}
-        userEmail={userEmail}
-        supabaseEnabled={supabaseEnabled}
+        dbConnected={dbConnected}
         onOpenIncome={() => setQuickModal({ mode: 'income', targetDebt: null })}
         onOpenExpense={() => setQuickModal({ mode: 'expense', targetDebt: null })}
         onOpenAddBoss={() => setQuickModal({ mode: 'boss', targetDebt: null })}
-        onOpenAuth={() => setAuthModalOpen(true)}
-        onSignOut={handleSignOut}
-        onResetDemo={handleResetDemo}
       />
 
       {toast && (
@@ -1031,7 +987,7 @@ export default function LifeRpgDashboard() {
       )}
 
       <main className="mx-auto max-w-[1440px] space-y-6 px-4 py-6 sm:px-6 lg:py-7">
-        {/* 1. HERO SECTION: Nivel/XP + Render 3D Chicha + Net Worth Exacto */}
+        {/* 1. HERO SECTION PROTAGONISTA: Nivel/XP + Avatar Interactivo Framer Motion + Net Worth */}
         <HeroSection
           profile={data.profile}
           physical={data.physical}
@@ -1041,7 +997,7 @@ export default function LifeRpgDashboard() {
           avatarFx={avatarFx}
         />
 
-        {/* 2 & 3. CASH FLOW REAL: INGRESOS MENSUALES + GASTOS HORMIGA (DAÑO HP) */}
+        {/* 2. CASH FLOW REAL: INGRESOS MENSUALES + GASTOS HORMIGA (DAÑO HP) */}
         <CashFlowDeck
           totalIncome={metrics.totalIncome}
           totalExpenses={metrics.totalExpenses}
@@ -1051,7 +1007,7 @@ export default function LifeRpgDashboard() {
           onOpenCustomExpense={() => setQuickModal({ mode: 'expense', targetDebt: null })}
         />
 
-        {/* 4. ESTADO FÍSICO & MOTOR DE HÁBITOS (+XP) */}
+        {/* 3. ESTADO FÍSICO & MOTOR DE HÁBITOS (+XP) */}
         <PhysicalStatusPanel
           physical={data.physical}
           energyPct={energyPct}
@@ -1060,7 +1016,7 @@ export default function LifeRpgDashboard() {
           onUpdateWeight={handleUpdateWeight}
         />
 
-        {/* 5. BALANCE RPG: JEFES ACTIVOS (DEUDAS) + MIS ACTIVOS (LOOT) */}
+        {/* 4. BALANCE RPG: JEFES ACTIVOS (DEUDAS) + MIS ACTIVOS (LOOT) */}
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
           <section className="space-y-4 xl:col-span-7">
             <div className="flex flex-wrap items-end justify-between gap-3">
@@ -1115,7 +1071,7 @@ export default function LifeRpgDashboard() {
           </div>
         </div>
 
-        {/* 6. GRÁFICO DE 3 LÍNEAS + HISTORIAL DE BATALLA */}
+        {/* 5. GRÁFICO DE 3 LÍNEAS + HISTORIAL DE BATALLA */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-7">
             <ProgressionChart data={data.progression} />
@@ -1137,12 +1093,6 @@ export default function LifeRpgDashboard() {
         targetDebt={quickModal.targetDebt}
         onClose={() => setQuickModal({ mode: null, targetDebt: null })}
         onSubmit={handleQuickSubmit}
-      />
-
-      <AuthModal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={loadFromSupabase}
       />
     </div>
   )
