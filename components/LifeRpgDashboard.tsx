@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Dumbbell,
   FlaskConical,
   Loader2,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   TrendingUp,
@@ -34,11 +35,16 @@ import {
   validateOwnerSession,
 } from '@/lib/authGuard'
 import {
+  createClientTxId,
   deleteAssetRow,
   fetchSupabaseDashboard,
-  insertAssetRow,
-  insertDebtRow,
   insertTransactionRow,
+  persistAssetAdditionAtomic,
+  persistDebtCreationAtomic,
+  persistDebtPaymentAtomic,
+  persistExpenseAtomic,
+  persistIncomeAtomic,
+  persistInitialBalancesAtomic,
   syncProfileProgress,
   updateAssetRow,
   updateDebtRow,
@@ -127,6 +133,7 @@ export default function LifeRpgDashboard() {
 
   const [previewStateOverride, setPreviewStateOverride] = useState<ChichaState | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
+  const opInFlightRef = useRef(false)
 
   const showToast = useCallback((next: Omit<ToastState, 'id'>) => {
     const id = Date.now()
@@ -289,6 +296,21 @@ export default function LifeRpgDashboard() {
     setAuthBlockReason('unauthenticated')
   }
 
+  const recoverSnapshotOnSyncError = async (contextLabel: string, err: unknown) => {
+    console.error(`Error sincronizando ${contextLabel}:`, err)
+    setSyncError(
+      `No se pudo guardar "${contextLabel}" en Supabase. Se recargó el estado consistente desde la base de datos.`,
+    )
+    if (canPersistToDb && activeUserId) {
+      try {
+        const fresh = await fetchSupabaseDashboard(activeUserId)
+        setData(fresh)
+      } catch (reloadErr) {
+        console.error('Error recargando estado consistente:', reloadErr)
+      }
+    }
+  }
+
   // 0. SALDOS INICIALES (Banco, Efectivo y Cotización — sin contar como ingresos del mes)
   const handleSaveInitialBalances = async (payload: {
     bankBalanceUsd: number
@@ -296,7 +318,9 @@ export default function LifeRpgDashboard() {
     usdArsRate: number
     note: string
   }) => {
+    if (opInFlightRef.current) return
     setInitialSetupOpen(false)
+    const clientTxId = createClientTxId('init')
     const nextProfile = {
       ...data.profile,
       bank_balance_usd: payload.bankBalanceUsd,
@@ -335,38 +359,33 @@ export default function LifeRpgDashboard() {
     })
 
     if (canPersistToDb) {
+      opInFlightRef.current = true
       setSyncing(true)
+      setSyncError(null)
       try {
-        await Promise.all([
-          syncProfileProgress(activeUserId, {
-            bank_balance_usd: payload.bankBalanceUsd,
-            cash_balance_usd: payload.cashBalanceUsd,
-            usd_ars_rate: payload.usdArsRate,
-            net_worth: nextMetrics.netWorth,
-          }),
-          insertTransactionRow(activeUserId, {
-            type: 'initial_balance',
-            amount: nextMetrics.totalLiquidity,
-            description: payload.note,
-            currency: 'USD',
-          }),
-          upsertDailyFinancialSnapshot(activeUserId, {
-            liquidityUsd: nextMetrics.totalLiquidity,
-            assetsUsd: nextMetrics.totalAssets,
-            debtsUsd: nextMetrics.totalDebt,
-            netWorthUsd: nextMetrics.netWorth,
-          }),
-        ])
+        await persistInitialBalancesAtomic(activeUserId, {
+          bankBalanceUsd: payload.bankBalanceUsd,
+          cashBalanceUsd: payload.cashBalanceUsd,
+          usdArsRate: payload.usdArsRate,
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: payload.note,
+          clientTxId,
+        })
       } catch (err) {
-        console.error('Error sincronizando saldos iniciales:', err)
+        await recoverSnapshotOnSyncError('saldos iniciales', err)
       } finally {
         setSyncing(false)
+        opInFlightRef.current = false
       }
     }
   }
 
   // 1. INGRESOS MENSUALES (suma a liquidez en Banco y al flujo mensual)
   const handleTriggerIncomePreset = async (preset: IncomePreset, customAmount?: number) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId('inc')
     const amountUsd = Math.max(1, Math.round(customAmount ?? preset.defaultAmountUsd))
     const txType: TransactionType =
       preset.category === 'fixed' ? 'income_fixed' : 'income_variable'
@@ -425,41 +444,39 @@ export default function LifeRpgDashboard() {
     })
 
     if (canPersistToDb) {
+      opInFlightRef.current = true
       setSyncing(true)
+      setSyncError(null)
       try {
-        await Promise.all([
-          insertTransactionRow(activeUserId, {
-            type: txType,
-            amount: amountUsd,
-            description: txDesc,
-            currency: 'USD',
-            original_amount: amountUsd,
-            payment_source: 'bank',
-          }),
-          syncProfileProgress(activeUserId, {
-            current_level: nextLevel,
-            current_xp: nextXp,
-            bank_balance_usd: updatedProfile.bank_balance_usd,
-            cash_balance_usd: updatedProfile.cash_balance_usd,
-            net_worth: nextMetrics.netWorth,
-          }),
-          upsertDailyFinancialSnapshot(activeUserId, {
-            liquidityUsd: nextMetrics.totalLiquidity,
-            assetsUsd: nextMetrics.totalAssets,
-            debtsUsd: nextMetrics.totalDebt,
-            netWorthUsd: nextMetrics.netWorth,
-          }),
-        ])
+        await persistIncomeAtomic(activeUserId, {
+          account: 'bank',
+          amountUsd,
+          txType,
+          nextLevel,
+          nextXp,
+          bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
+          cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: txDesc,
+          currency: 'USD',
+          originalAmount: amountUsd,
+          clientTxId,
+        })
       } catch (err) {
-        console.error('Error sincronizando ingreso en Supabase:', err)
+        await recoverSnapshotOnSyncError('ingreso', err)
       } finally {
         setSyncing(false)
+        opInFlightRef.current = false
       }
     }
   }
 
   // 2. GASTOS COTIDIANOS (descuenta de liquidez en Banco una sola vez)
   const handleTriggerExpensePreset = async (preset: ExpensePreset) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId('exp')
     const acc = applyExpenseAccounting({
       profile: data.profile,
       debts: data.debts,
@@ -507,33 +524,29 @@ export default function LifeRpgDashboard() {
     })
 
     if (canPersistToDb) {
+      opInFlightRef.current = true
       setSyncing(true)
+      setSyncError(null)
       try {
-        await Promise.all([
-          insertTransactionRow(activeUserId, {
-            type: 'ant_expense',
-            amount: preset.amountUsd,
-            description: txDesc,
-            currency: 'USD',
-            original_amount: preset.amountUsd,
-            payment_source: 'bank',
-          }),
-          syncProfileProgress(activeUserId, {
-            bank_balance_usd: acc.profile.bank_balance_usd,
-            cash_balance_usd: acc.profile.cash_balance_usd,
-            net_worth: nextMetrics.netWorth,
-          }),
-          upsertDailyFinancialSnapshot(activeUserId, {
-            liquidityUsd: nextMetrics.totalLiquidity,
-            assetsUsd: nextMetrics.totalAssets,
-            debtsUsd: nextMetrics.totalDebt,
-            netWorthUsd: nextMetrics.netWorth,
-          }),
-        ])
+        await persistExpenseAtomic(activeUserId, {
+          source: 'bank',
+          amountUsd: preset.amountUsd,
+          txType: 'ant_expense',
+          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: txDesc,
+          currency: 'USD',
+          originalAmount: preset.amountUsd,
+          clientTxId,
+        })
       } catch (err) {
-        console.error('Error sincronizando gasto en Supabase:', err)
+        await recoverSnapshotOnSyncError('gasto', err)
       } finally {
         setSyncing(false)
+        opInFlightRef.current = false
       }
     }
   }
@@ -550,6 +563,8 @@ export default function LifeRpgDashboard() {
     source: DebtPaymentSource
     note: string
   }) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId('pay')
     const acc = applyDebtPaymentAccounting({
       profile: data.profile,
       debts: data.debts,
@@ -625,39 +640,31 @@ export default function LifeRpgDashboard() {
     })
 
     if (canPersistToDb && updatedDebt) {
+      opInFlightRef.current = true
       setSyncing(true)
+      setSyncError(null)
       try {
-        await Promise.all([
-          updateDebtRow(debtId, {
-            paid_amount: updatedDebt.paid_amount,
-            is_active: updatedDebt.is_active,
-          }),
-          syncProfileProgress(activeUserId, {
-            current_level: nextLevel,
-            current_xp: nextXp,
-            bank_balance_usd: acc.profile.bank_balance_usd,
-            cash_balance_usd: acc.profile.cash_balance_usd,
-            net_worth: nextMetrics.netWorth,
-          }),
-          insertTransactionRow(activeUserId, {
-            type: 'debt_attack',
-            amount: acc.effectivePayment,
-            description: txDescription,
-            currency: 'USD',
-            original_amount: acc.effectivePayment,
-            payment_source: source,
-          }),
-          upsertDailyFinancialSnapshot(activeUserId, {
-            liquidityUsd: nextMetrics.totalLiquidity,
-            assetsUsd: nextMetrics.totalAssets,
-            debtsUsd: nextMetrics.totalDebt,
-            netWorthUsd: nextMetrics.netWorth,
-          }),
-        ])
+        await persistDebtPaymentAtomic(activeUserId, {
+          debtId,
+          source,
+          amountUsd: acc.effectivePayment,
+          nextPaidAmount: Number(updatedDebt.paid_amount),
+          debtIsActive: updatedDebt.is_active,
+          nextLevel,
+          nextXp,
+          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+          totalAssets: nextMetrics.totalAssets,
+          totalDebt: nextMetrics.totalDebt,
+          netWorth: nextMetrics.netWorth,
+          description: txDescription,
+          clientTxId,
+        })
       } catch (err) {
-        console.error('Error sincronizando pago de deuda:', err)
+        await recoverSnapshotOnSyncError('pago de deuda', err)
       } finally {
         setSyncing(false)
+        opInFlightRef.current = false
       }
     }
   }
@@ -742,6 +749,8 @@ export default function LifeRpgDashboard() {
     mode: Exclude<QuickModalMode, null>,
     payload: QuickEventPayload,
   ) => {
+    if (opInFlightRef.current) return
+    const clientTxId = createClientTxId(mode)
     setQuickModal({ mode: null, targetDebt: null })
     const currencyNote =
       payload.currency === 'ARS'
@@ -820,48 +829,40 @@ export default function LifeRpgDashboard() {
       })
 
       if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          const inserted = await insertAssetRow(activeUserId, {
+          const res = await persistAssetAdditionAtomic(activeUserId, {
             name: tempAsset.name,
-            value_amount: tempAsset.value_amount,
-            asset_category: tempAsset.asset_category,
+            valueUsd: tempAsset.value_amount,
+            category: tempAsset.asset_category,
             currency: payload.currency,
-            original_amount: payload.originalAmount,
+            originalAmount: payload.originalAmount,
+            funding,
+            nextLevel,
+            nextXp,
+            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            clientTxId,
           })
-          if (inserted) {
+          if (res.assetId) {
             setData((prev) => ({
               ...prev,
-              assets: prev.assets.map((a) => (a.id === tempAsset.id ? inserted : a)),
+              assets: prev.assets.map((a) =>
+                a.id === tempAsset.id ? { ...a, id: res.assetId! } : a,
+              ),
             }))
           }
-          await Promise.all([
-            syncProfileProgress(activeUserId, {
-              current_level: nextLevel,
-              current_xp: nextXp,
-              bank_balance_usd: acc.profile.bank_balance_usd,
-              cash_balance_usd: acc.profile.cash_balance_usd,
-              net_worth: nextMetrics.netWorth,
-            }),
-            insertTransactionRow(activeUserId, {
-              type: 'asset_added',
-              amount: payload.amountUsd,
-              description: txDesc,
-              currency: payload.currency,
-              original_amount: payload.originalAmount,
-              payment_source: funding,
-            }),
-            upsertDailyFinancialSnapshot(activeUserId, {
-              liquidityUsd: nextMetrics.totalLiquidity,
-              assetsUsd: nextMetrics.totalAssets,
-              debtsUsd: nextMetrics.totalDebt,
-              netWorthUsd: nextMetrics.netWorth,
-            }),
-          ])
         } catch (err) {
-          console.error('Error sincronizando activo en Supabase:', err)
+          await recoverSnapshotOnSyncError('alta de activo', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
       return
@@ -921,43 +922,38 @@ export default function LifeRpgDashboard() {
       })
 
       if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          const inserted = await insertDebtRow(activeUserId, {
+          const res = await persistDebtCreationAtomic(activeUserId, {
             name: tempDebt.name,
-            total_amount: tempDebt.total_amount,
-            debt_category: debtCategory,
+            totalUsd: tempDebt.total_amount,
+            debtCategory,
             currency: payload.currency,
-            original_amount: payload.originalAmount,
+            originalAmount: payload.originalAmount,
+            txType,
+            bankBalanceUsd,
+            cashBalanceUsd,
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            clientTxId,
           })
-          if (inserted) {
+          if (res.debtId) {
             setData((prev) => ({
               ...prev,
-              debts: prev.debts.map((d) => (d.id === tempDebt.id ? inserted : d)),
+              debts: prev.debts.map((d) =>
+                d.id === tempDebt.id ? { ...d, id: res.debtId! } : d,
+              ),
             }))
           }
-          await Promise.all([
-            syncProfileProgress(activeUserId, {
-              net_worth: nextMetrics.netWorth,
-            }),
-            insertTransactionRow(activeUserId, {
-              type: txType,
-              amount: payload.amountUsd,
-              description: txDesc,
-              currency: payload.currency,
-              original_amount: payload.originalAmount,
-            }),
-            upsertDailyFinancialSnapshot(activeUserId, {
-              liquidityUsd: nextMetrics.totalLiquidity,
-              assetsUsd: nextMetrics.totalAssets,
-              debtsUsd: nextMetrics.totalDebt,
-              netWorthUsd: nextMetrics.netWorth,
-            }),
-          ])
         } catch (err) {
-          console.error('Error sincronizando nueva deuda:', err)
+          await recoverSnapshotOnSyncError('nueva deuda', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
       return
@@ -1096,35 +1092,31 @@ export default function LifeRpgDashboard() {
       })
 
       if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          await Promise.all([
-            insertTransactionRow(activeUserId, {
-              type: 'extra_income',
-              amount: payload.amountUsd,
-              description: txDesc,
-              currency: payload.currency,
-              original_amount: payload.originalAmount,
-              payment_source: account,
-            }),
-            syncProfileProgress(activeUserId, {
-              current_level: nextLevel,
-              current_xp: nextXp,
-              bank_balance_usd: updatedProfile.bank_balance_usd,
-              cash_balance_usd: updatedProfile.cash_balance_usd,
-              net_worth: nextMetrics.netWorth,
-            }),
-            upsertDailyFinancialSnapshot(activeUserId, {
-              liquidityUsd: nextMetrics.totalLiquidity,
-              assetsUsd: nextMetrics.totalAssets,
-              debtsUsd: nextMetrics.totalDebt,
-              netWorthUsd: nextMetrics.netWorth,
-            }),
-          ])
+          await persistIncomeAtomic(activeUserId, {
+            account,
+            amountUsd: payload.amountUsd,
+            txType: 'extra_income',
+            nextLevel,
+            nextXp,
+            bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
+            cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            currency: payload.currency,
+            originalAmount: payload.originalAmount,
+            clientTxId,
+          })
         } catch (err) {
-          console.error('Error sincronizando ingreso:', err)
+          await recoverSnapshotOnSyncError('ingreso', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
       return
@@ -1186,42 +1178,31 @@ export default function LifeRpgDashboard() {
       })
 
       if (canPersistToDb) {
+        opInFlightRef.current = true
         setSyncing(true)
+        setSyncError(null)
         try {
-          const ops: Array<Promise<unknown>> = [
-            insertTransactionRow(activeUserId, {
-              type: txType,
-              amount: payload.amountUsd,
-              description: txDesc,
-              currency: payload.currency,
-              original_amount: payload.originalAmount,
-              payment_source: source,
-            }),
-            syncProfileProgress(activeUserId, {
-              bank_balance_usd: acc.profile.bank_balance_usd,
-              cash_balance_usd: acc.profile.cash_balance_usd,
-              net_worth: nextMetrics.netWorth,
-            }),
-            upsertDailyFinancialSnapshot(activeUserId, {
-              liquidityUsd: nextMetrics.totalLiquidity,
-              assetsUsd: nextMetrics.totalAssets,
-              debtsUsd: nextMetrics.totalDebt,
-              netWorthUsd: nextMetrics.netWorth,
-            }),
-          ]
-          if (acc.usedCard && targetCard) {
-            ops.push(
-              updateDebtRow(targetCard.id, {
-                total_amount: targetCard.total_amount,
-                is_active: true,
-              }),
-            )
-          }
-          await Promise.all(ops)
+          await persistExpenseAtomic(activeUserId, {
+            source,
+            cardDebtId: acc.usedCard ? targetCard?.id : undefined,
+            cardNextTotal: acc.usedCard ? targetCard?.total_amount : undefined,
+            amountUsd: payload.amountUsd,
+            txType,
+            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
+            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            totalAssets: nextMetrics.totalAssets,
+            totalDebt: nextMetrics.totalDebt,
+            netWorth: nextMetrics.netWorth,
+            description: txDesc,
+            currency: payload.currency,
+            originalAmount: payload.originalAmount,
+            clientTxId,
+          })
         } catch (err) {
-          console.error('Error sincronizando gasto:', err)
+          await recoverSnapshotOnSyncError('gasto', err)
         } finally {
           setSyncing(false)
+          opInFlightRef.current = false
         }
       }
     }
@@ -1426,6 +1407,22 @@ export default function LifeRpgDashboard() {
             <FlaskConical className="h-3.5 w-3.5 shrink-0 text-amber-300" />
             <span>
               Entorno de Preview aislado con datos sintéticos · Ninguna acción modifica tu base de producción.
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* Advertencia visible obligatoria mientras la autenticación privada esté diferida */}
+      {!isSandbox && !strictAuthEnabled && (
+        <div
+          role="status"
+          className="border-b border-[#ff2e55]/35 bg-[#ff2e55]/10 px-3 py-2 text-center font-mono-num text-[11px] leading-snug text-amber-100 sm:px-4"
+        >
+          <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#ff5c7c]" />
+            <span>
+              Acceso temporal sin autenticación privada · Este entorno aún no es privado. Usá
+              únicamente datos de prueba no sensibles hasta activar Supabase Auth + RLS.
             </span>
           </span>
         </div>

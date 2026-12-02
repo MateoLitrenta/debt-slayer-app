@@ -64,6 +64,10 @@ BEGIN
   UPDATE public.physical_stats SET user_id = v_owner_id WHERE user_id = v_legacy_id;
   UPDATE public.transactions   SET user_id = v_owner_id WHERE user_id = v_legacy_id;
 
+  IF to_regclass('public.financial_snapshots') IS NOT NULL THEN
+    EXECUTE format('UPDATE public.financial_snapshots SET user_id = %L WHERE user_id = %L', v_owner_id, v_legacy_id);
+  END IF;
+
   -- 3) Verificar integridad exacta antes de quitar el perfil placeholder
   SELECT count(*) INTO v_assets_after FROM public.assets WHERE user_id = v_owner_id;
   SELECT count(*) INTO v_debts_after  FROM public.debts WHERE user_id = v_owner_id;
@@ -288,5 +292,39 @@ CREATE INDEX IF NOT EXISTS idx_assets_user_id ON public.assets (user_id);
 CREATE INDEX IF NOT EXISTS idx_debts_user_id ON public.debts (user_id);
 CREATE INDEX IF NOT EXISTS idx_physical_stats_user_id ON public.physical_stats (user_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_user_created ON public.transactions (user_id, created_at DESC);
+
+-- 11) Si financial_snapshots ya existía por 002a (modo diferido), cerrarla también al propietario
+DO $$
+BEGIN
+  IF to_regclass('public.financial_snapshots') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON public.financial_snapshots FROM anon';
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.financial_snapshots TO authenticated';
+    EXECUTE 'ALTER TABLE public.financial_snapshots ENABLE ROW LEVEL SECURITY';
+    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_chicha_personal_access ON public.financial_snapshots';
+    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_all_own ON public.financial_snapshots';
+    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_select ON public.financial_snapshots';
+    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_insert ON public.financial_snapshots';
+    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_update ON public.financial_snapshots';
+    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_delete ON public.financial_snapshots';
+
+    EXECUTE $p$
+      CREATE POLICY financial_snapshots_owner_select ON public.financial_snapshots FOR SELECT TO authenticated
+      USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
+    $p$;
+    EXECUTE $p$
+      CREATE POLICY financial_snapshots_owner_insert ON public.financial_snapshots FOR INSERT TO authenticated
+      WITH CHECK ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
+    $p$;
+    EXECUTE $p$
+      CREATE POLICY financial_snapshots_owner_update ON public.financial_snapshots FOR UPDATE TO authenticated
+      USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
+      WITH CHECK ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
+    $p$;
+    EXECUTE $p$
+      CREATE POLICY financial_snapshots_owner_delete ON public.financial_snapshots FOR DELETE TO authenticated
+      USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
+    $p$;
+  END IF;
+END $$;
 
 COMMIT;

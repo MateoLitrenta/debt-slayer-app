@@ -264,4 +264,23 @@ test('Propuestas SQL 002 y 003 mantienen RLS estricta y limpieza acotada por UUI
     .join('\n')
   assert.ok(sql003Statements.includes('WHERE id IN ('))
   assert.equal(sql003Statements.toUpperCase().includes('TRUNCATE'), false)
+
+  // Propuesta 002a (modo diferido): SECURITY INVOKER, idempotencia client_tx_id y sin SECURITY DEFINER
+  const sql002a = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/proposals/002a_mvp_financial_engine_deferred_auth.sql'),
+    'utf8',
+  )
+  assert.ok(sql002a.includes('SECURITY INVOKER'))
+  assert.equal(sql002a.includes('SECURITY DEFINER'), false, 'Las RPCs MVP nunca deben saltar RLS con SECURITY DEFINER')
+  assert.ok(sql002a.includes('idx_transactions_client_tx_id_unique'))
+  assert.ok(sql002a.includes('mvp_record_debt_payment'))
+
+  // Advertencia visible de acceso temporal no privado + bloqueo contra doble envío en LifeRpgDashboard
+  const dashCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/LifeRpgDashboard.tsx'),
+    'utf8',
+  )
+  assert.ok(dashCode.includes('Acceso temporal sin autenticación privada'))
+  assert.ok(dashCode.includes('opInFlightRef'))
+  assert.ok(dashCode.includes('persistDebtPaymentAtomic'))
 })

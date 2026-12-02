@@ -22,6 +22,14 @@ DROP POLICY IF EXISTS debts_chicha_personal_access ON public.debts;
 DROP POLICY IF EXISTS physical_stats_chicha_personal_access ON public.physical_stats;
 DROP POLICY IF EXISTS transactions_chicha_personal_access ON public.transactions;
 
+DO $$
+BEGIN
+  IF to_regclass('public.financial_snapshots') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_chicha_personal_access ON public.financial_snapshots';
+    EXECUTE 'REVOKE ALL ON public.financial_snapshots FROM anon';
+  END IF;
+END $$;
+
 REVOKE ALL ON public.profiles, public.assets, public.debts, public.physical_stats, public.transactions FROM anon;
 
 COMMIT;

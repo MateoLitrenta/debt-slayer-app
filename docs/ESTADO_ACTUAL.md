@@ -1,6 +1,6 @@
 # Estado Actual — Debt Slayer / Life RPG
 
-**Última actualización**: Preparación de Producción — Motor Financiero MVP (Partida Doble Real) y Paquete Completo de Cierre de Seguridad  
+**Última actualización**: Publicación MVP (Modo Prueba Diferido) — Migración Compatible `002a`, RPCs Atómicas Idempotentes y Banner de Advertencia No Privada  
 **Rama de trabajo actual**: `antigravity/debt-slayer-prod-ready` (sobre `antigravity/debt-slayer-phase-1a` aprobada visualmente en `77a04e85b9152260e190602ff122c6a304a16309`)  
 **Base en `main`**: `bab9144` (*Remove auth UI & add interactive Framer Motion Chicha avatar*)
 
@@ -54,7 +54,10 @@
 - `npx tsc --noEmit`: **0 errores**.
 - `npm test` (`node --test tests/*.test.ts`): **17/17 pruebas aprobadas** (`phase1a.test.ts`, `security-and-avatar.test.ts` y `financial-engine-mvp.test.ts`).
 - `npm run build`: build de producción completado sin errores (`/` prerenderizado + `First Load JS` 370 kB).
-- **PostgreSQL aislado (`PGlite`)**: migraciones `001_harden_rls_and_migrate_owner.sql` + `002_financial_engine_mvp.sql` ejecutadas y validadas end-to-end (incluyendo `financial_snapshots`, `GRANT ... TO authenticated`, bloqueo total de `anon`, bloqueo de otra cuenta autenticada incluso con spoofing de `user_metadata`, y rollback sin políticas vulnerables).
+- **PostgreSQL aislado (`PGlite`)**:
+  - Migraciones `001` + `002` validadas (RLS estricta, `GRANT ... TO authenticated`, bloqueo `anon`/otra cuenta/spoofing).
+  - Migración compatible diferida [002a_mvp_financial_engine_deferred_auth.sql](../supabase/proposals/002a_mvp_financial_engine_deferred_auth.sql) validada de punta a punta: preservación de los 9 registros existentes, cero ampliación de permisos, 6 RPCs atómicas `SECURITY INVOKER` con idempotencia `client_tx_id`, persistencia tras recarga, rollback atómico ante error sin escrituras parciales y ruta de actualización limpia hacia `001`.
+- **Advertencia visible de acceso no privado**: banner permanente en `LifeRpgDashboard.tsx` cuando `!isSandbox && !strictAuthEnabled`, recordando usar únicamente datos de prueba no sensibles hasta activar Supabase Auth + RLS.
 - **Navegador real (Chrome headless contra build de producción en `?sandbox=1`)**: `0` desbordes horizontales en `320`, `390`, `768`, `1280` y `1440` px; modales `Saldos iniciales` y `Pagar deuda` con partida doble verificados; `0` errores de consola/excepciones; `0` requests a `supabase.co`.
 - **Integridad de base de producción (`vgrlkblhxpzhsgscquuo`)**: confirmada 100% intacta (`profiles: 1`, `assets: 0`, `debts: 0`, `physical_stats: 1`, `transactions: 9`, todas clasificadas en [PREPARACION_PRODUCCION_Y_DATOS_INICIALES.md](./PREPARACION_PRODUCCION_Y_DATOS_INICIALES.md)).
 - **Motor financiero MVP implementado**:
