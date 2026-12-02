@@ -22,6 +22,7 @@
       linear-gradient(90deg, rgba(255, 255, 255, 0.015) 1px, transparent 1px);
     background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
     min-height: 100vh;
+    overflow-x: hidden;
   }
 }
 
@@ -75,7 +76,7 @@
   border-radius: inherit;
 }
 
-.btn-neon-attack {
+.btn-neon-primary {
   background: linear-gradient(135deg, rgba(0, 255, 157, 0.14) 0%, rgba(0, 229, 255, 0.14) 100%);
   border: 1px solid rgba(0, 255, 157, 0.65);
   color: #00ff9d;
@@ -85,7 +86,7 @@
   transition: all 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.btn-neon-attack:hover:not(:disabled) {
+.btn-neon-primary:hover:not(:disabled) {
   background: linear-gradient(135deg, rgba(0, 255, 157, 0.24) 0%, rgba(0, 229, 255, 0.22) 100%);
   border-color: #00ff9d;
   color: #d9fff0;
@@ -96,7 +97,7 @@
   transform: translateY(-1px);
 }
 
-.btn-crimson-execute {
+.btn-crimson-confirm {
   background: linear-gradient(135deg, #ff2e55 0%, #ff5e3a 100%);
   border: 1px solid rgba(255, 130, 150, 0.55);
   color: #ffffff;
@@ -106,7 +107,7 @@
   transition: all 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.btn-crimson-execute:hover:not(:disabled) {
+.btn-crimson-confirm:hover:not(:disabled) {
   filter: brightness(1.08);
   box-shadow:
     0 0 32px rgba(255, 46, 85, 0.55),
@@ -114,128 +115,45 @@
   transform: translateY(-1px);
 }
 
-.btn-crimson-execute:disabled {
+.btn-crimson-confirm:disabled {
   opacity: 0.4;
   cursor: not-allowed;
   box-shadow: none;
 }
 
-@keyframes boss-hit-shake {
-  0%, 100% { transform: translateX(0); }
-  18% { transform: translateX(-6px) rotate(-0.3deg); }
-  36% { transform: translateX(6px) rotate(0.3deg); }
-  54% { transform: translateX(-4px); }
-  72% { transform: translateX(3px); }
-}
-
-.animate-boss-hit {
-  animation: boss-hit-shake 420ms ease-out;
-  border-color: rgba(255, 46, 85, 0.55) !important;
-  box-shadow:
-    0 0 28px rgba(255, 46, 85, 0.22),
-    10px 10px 24px rgba(5, 6, 9, 0.72) !important;
-}
-
-/* Red / Glitch Effect when Chicha HP drops or takes financial damage */
-@keyframes avatar-glitch-damage {
+/* Subtle nocturnal Buenos Aires rain animation */
+@keyframes ba-rain-fall {
   0% {
-    transform: translate(0, 0) skewX(0deg);
-    filter: saturate(1.9) contrast(1.25) hue-rotate(-14deg) drop-shadow(-3px 0 0 rgba(255, 46, 85, 0.85));
-  }
-  15% {
-    transform: translate(-5px, 1px) skewX(-5deg);
-    filter: saturate(2.3) contrast(1.35) hue-rotate(-22deg) drop-shadow(4px 0 0 rgba(0, 229, 255, 0.7));
-  }
-  30% {
-    transform: translate(5px, -1px) skewX(4deg);
-    filter: saturate(2.1) contrast(1.3) hue-rotate(-10deg) drop-shadow(-4px 0 0 rgba(255, 46, 85, 0.95));
-  }
-  50% {
-    transform: translate(-3px, 0) skewX(-2deg);
-    filter: saturate(1.8) contrast(1.2) drop-shadow(3px 0 0 rgba(255, 46, 85, 0.75));
-  }
-  75% {
-    transform: translate(3px, 1px) skewX(2deg);
-    filter: saturate(1.6) contrast(1.15);
-  }
-  100% {
-    transform: translate(0, 0) skewX(0deg);
-    filter: saturate(1.2) contrast(1.05);
-  }
-}
-
-.animate-avatar-glitch {
-  animation: avatar-glitch-damage 520ms steps(2, end) 3;
-}
-
-@keyframes avatar-damage-flash {
-  0% {
-    transform: translateX(0);
-    border-color: rgba(255, 46, 85, 0.95);
-    box-shadow: 0 0 38px rgba(255, 46, 85, 0.65), inset 0 0 32px rgba(255, 46, 85, 0.25);
+    transform: translate3d(0, -18px, 0);
+    opacity: 0;
   }
   20% {
-    transform: translateX(-6px);
-    border-color: rgba(255, 46, 85, 0.25);
+    opacity: 0.8;
   }
-  40% {
-    transform: translateX(6px);
-    border-color: rgba(255, 46, 85, 1);
-    box-shadow: 0 0 42px rgba(255, 46, 85, 0.7), inset 0 0 36px rgba(255, 46, 85, 0.28);
-  }
-  65% {
-    transform: translateX(-4px);
-    border-color: rgba(255, 46, 85, 0.4);
+  80% {
+    opacity: 0.55;
   }
   100% {
-    transform: translateX(0);
-    border-color: rgba(255, 46, 85, 0.8);
-    box-shadow: 0 0 24px rgba(255, 46, 85, 0.35), inset 0 0 16px rgba(255, 46, 85, 0.14);
+    transform: translate3d(-10px, 140px, 0);
+    opacity: 0;
   }
 }
 
-.animate-avatar-damage {
-  animation: avatar-damage-flash 850ms ease-in-out 2;
+.ba-rain-streak {
+  animation-name: ba-rain-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
 }
 
-/* Bright Neon Green Glow when Chicha gains XP */
-@keyframes avatar-xp-glow {
-  0% {
-    box-shadow: 0 0 12px rgba(0, 255, 157, 0.25);
-    border-color: rgba(0, 255, 157, 0.75);
-  }
-  40% {
-    box-shadow: 0 0 48px rgba(0, 255, 157, 0.72), inset 0 0 30px rgba(0, 255, 157, 0.26);
-    border-color: #00ff9d;
-  }
-  100% {
-    box-shadow: 10px 10px 24px rgba(5, 6, 9, 0.72), 0 0 22px rgba(0, 255, 157, 0.25);
-    border-color: rgba(0, 255, 157, 0.55);
-  }
+@keyframes float-payment-feedback {
+  0% { opacity: 0; transform: translateY(8px) scale(0.9); }
+  20% { opacity: 1; transform: translateY(-4px) scale(1.05); }
+  80% { opacity: 1; transform: translateY(-22px) scale(1); }
+  100% { opacity: 0; transform: translateY(-34px) scale(0.95); }
 }
 
-.animate-avatar-xp {
-  animation: avatar-xp-glow 1400ms ease-out;
-}
-
-@keyframes float-damage {
-  0% { opacity: 0; transform: translateY(8px) scale(0.85); }
-  20% { opacity: 1; transform: translateY(-4px) scale(1.08); }
-  80% { opacity: 1; transform: translateY(-28px) scale(1); }
-  100% { opacity: 0; transform: translateY(-42px) scale(0.95); }
-}
-
-.animate-float-damage {
-  animation: float-damage 1150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@keyframes subtle-float {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-4px); }
-}
-
-.animate-subtle-float {
-  animation: subtle-float 3.4s ease-in-out infinite;
+.animate-float-feedback {
+  animation: float-payment-feedback 1150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes toast-slide-in {
@@ -254,6 +172,15 @@
 
 .animate-cursor {
   animation: blink-cursor 1.05s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ba-rain-streak,
+  .animate-float-feedback,
+  .animate-toast-in,
+  .animate-cursor {
+    animation: none !important;
+  }
 }
 
 ::-webkit-scrollbar {
