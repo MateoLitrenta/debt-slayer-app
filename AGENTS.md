@@ -39,12 +39,19 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 │   └── QuickEventModal.tsx            # Modal multipropósito para ingresos, gastos, nuevas deudas y nuevos activos
 ├── lib/
 │   ├── rpgLogic.ts                    # Fórmulas financieras, lógica de XP/Nivel, estados de CHICHA y datos sintéticos
-│   └── lifeRpgService.ts              # Operaciones Supabase (fetch, insert, update, delete)
+│   ├── lifeRpgService.ts              # Operaciones Supabase con bloqueo estricto en modo Preview/Sandbox
+│   └── authGuard.ts                   # Validación de sesión propietaria (Supabase Auth + app_metadata) y guardias de escritura
 ├── types/database.ts                  # Contratos TypeScript de las tablas de Supabase (NO renombrar columnas)
 ├── utils/supabase/client.ts           # Cliente Supabase y detección de modo Preview/Sandbox seguro
-├── supabase/schema.sql                # Referencia SQL del esquema
-├── tests/                             # Pruebas automatizadas focalizadas (Node test runner)
-└── docs/ESTADO_ACTUAL.md              # Estado vivo del proyecto, auditoría y decisiones técnicas
+├── supabase/
+│   ├── schema.sql                     # Referencia SQL del esquema
+│   └── proposals/                     # Migraciones propuestas y plan de rollback (NO ejecutar sin aprobación)
+├── tests/                             # Pruebas automatizadas focalizadas (Node test runner, tests/*.test.ts)
+├── eslint.config.mjs                  # Configuración ESLint flat config (next/core-web-vitals + next/typescript)
+└── docs/
+    ├── ESTADO_ACTUAL.md               # Estado vivo del proyecto, auditoría y decisiones técnicas
+    ├── SEGURIDAD_SUPABASE_AUTH_RLS.md # Auditoría de seguridad RLS y procedimiento de cierre con Supabase Auth
+    └── AUDITORIA_MOTOR_FINANCIERO.md  # Auditoría contable de fórmulas y diferenciación Patrimonio/Disponible/Flujo
 ```
 
 ## 3. Convenciones de desarrollo
@@ -81,10 +88,13 @@ Esta aplicación administra datos financieros personales reales. **Queda estrict
 ## 6. Comandos de validación
 
 ```bash
+# Lint (ESLint flat config: next/core-web-vitals + next/typescript)
+npm run lint
+
 # Verificación de tipos TypeScript
 npx tsc --noEmit
 
-# Pruebas unitarias focalizadas
+# Pruebas unitarias focalizadas (avatar, seguridad, sandbox, motor financiero)
 npm test
 
 # Build de producción Next.js
@@ -93,5 +103,3 @@ npm run build
 # Desarrollo local
 npm run dev
 ```
-
-*(Nota: ESLint aún no está configurado en el repo; `next lint` solicita configuración interactiva. Ver `docs/ESTADO_ACTUAL.md`.)*

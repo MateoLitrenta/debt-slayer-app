@@ -1,8 +1,8 @@
 # Estado Actual — Debt Slayer / Life RPG
 
-**Última actualización**: Fase 1A — Avatar Interactivo CHICHA y Reorganización del Dashboard  
+**Última actualización**: Fase 1A.1 — Auditoría de Seguridad, Motor Financiero y Estabilización (pendiente caricatura adjunta para revisión visual de CHICHA)  
 **Rama de trabajo actual**: `antigravity/debt-slayer-phase-1a`  
-**Último commit de código validado en rama**: `c907de3` (sobre `main` en `bab9144`)
+**Base en `main`**: `bab9144` (*Remove auth UI & add interactive Framer Motion Chicha avatar*)
 
 ---
 
@@ -49,16 +49,20 @@
 5. **Pruebas automatizadas focalizadas** (`tests/phase1a.test.ts`):
    - Validación de fórmulas financieras, progresión de niveles/experiencia, estados del avatar, ordenamiento de secciones y ausencia de terminología legada (`5/5` en verde).
 
-### Validaciones reales ejecutadas (Fase 1A)
-- `npx tsc --noEmit`: 0 errores.
-- `npm test` (`node --test tests/phase1a.test.ts`): 5/5 pruebas aprobadas.
-- `npm run build`: build de producción completado sin errores (`/` prerenderizado + `First Load JS` 358 kB).
-- `npm run lint`: bloqueado por falta de configuración previa de ESLint (`next lint` solicita configuración interactiva); documentado como pendiente.
+### Validaciones reales ejecutadas (Fase 1A + Fase 1A.1)
+- `npm run lint` (`eslint .` con `eslint.config.mjs`): **0 errores, 0 advertencias**.
+- `npx tsc --noEmit`: **0 errores**.
+- `npm test` (`node --test tests/*.test.ts`): **11/11 pruebas aprobadas** (`phase1a.test.ts` + `security-and-avatar.test.ts`).
+- `npm run build`: build de producción completado sin errores (`/` prerenderizado + `First Load JS` 360 kB).
 - **Navegador real (Google Chrome headless contra build de producción en `?sandbox=1`)**:
   - Viewports validados: `320px`, `390px`, `768px`, `1280px`, `1440px` — `0` desbordes horizontales (`scrollWidth <= innerWidth` en todos).
-  - Errores de consola y excepciones en página: `0` (se detectó y corrigió un mismatch de hidratación SSR/CSR causado por timestamps dinámicos en el snapshot sintético).
+  - Errores de consola y excepciones en página: `0` (corregido el mismatch de hidratación SSR/CSR en el snapshot sintético).
   - Interacciones validadas: clic/toque sobre CHICHA (`Celebrando`), conmutación manual de los 6 estados (`idle`, `happy`, `focused`, `worried`, `celebrating`, `levelUp`), registro de cobro sintético con `0` requests a `supabase.co`.
   - Integridad de base de producción (`vgrlkblhxpzhsgscquuo`): confirmada idéntica en modo solo lectura (`profiles: 1`, `assets: 0`, `debts: 0`, `physical_stats: 1`, `transactions: 9`).
+- **Avances de Fase 1A.1 agregados**:
+  - Auditoría de seguridad y solución completa Supabase Auth + RLS documentada en [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md), scripts SQL propuestos en [supabase/proposals/001_harden_rls_and_migrate_owner.sql](../supabase/proposals/001_harden_rls_and_migrate_owner.sql) y [supabase/proposals/001_rollback_plan.sql](../supabase/proposals/001_rollback_plan.sql), más `lib/authGuard.ts` y `components/AuthGatePanel.tsx` listos para activar tras aprobación.
+  - Auditoría del motor financiero (sin modificar fórmulas) documentada en [docs/AUDITORIA_MOTOR_FINANCIERO.md](./AUDITORIA_MOTOR_FINANCIERO.md).
+  - ESLint v9 flat config configurado (`eslint.config.mjs`) y suite ampliada a 11 tests.
 
 ---
 
@@ -72,16 +76,16 @@
 
 ## 4. Problemas conocidos y pendientes
 
-1. **Seguridad RLS en Supabase**: Requiere autorización del propietario para retirar las políticas `*_chicha_personal_access` y pasar a acceso autenticado/server-side seguro.
-2. **Limpieza opcional de movimientos de seed en `transactions`**: Hay 4 filas seed mezcladas con 5 `asset_removed` en producción; requiere decisión explícita del propietario.
-3. **Configuración formal de ESLint**: Pendiente migrar `next lint` a `eslint.config.mjs` (ESLint CLI).
-4. **Ajuste fino con caricatura adjunta**: Si el propietario comparte la imagen de referencia de CHICHA en una próxima iteración, se pueden afinar píxeles faciales o paleta directamente en `ChichaCharacterRig.tsx` sin tocar el resto del sistema.
+1. **Caricatura original de CHICHA pendiente de recepción (bloqueo para Fase 1A.1 puntos 1 y 2)**: El mensaje de Fase 1A.1 no incluyó ningún archivo de imagen adjunto en el payload; ni bien el propietario comparta la imagen (por chat o guardada en el repo), se realizará el rediseño de alta fidelidad (mayor resolución o sprites por capas) y la comparación visual lado a lado + video corto.
+2. **Seguridad RLS en Supabase (pendiente de aprobación para ejecutar)**: Propuesta lista en [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md) y [supabase/proposals/001_harden_rls_and_migrate_owner.sql](../supabase/proposals/001_harden_rls_and_migrate_owner.sql) sin ejecutar en producción hasta aprobación explícita.
+3. **Riesgo de doble contabilización en el motor financiero (documentado, sin modificar fórmulas todavía)**: Ver [docs/AUDITORIA_MOTOR_FINANCIERO.md](./AUDITORIA_MOTOR_FINANCIERO.md) para la separación recomendada entre Patrimonio neto (stock), Dinero disponible (liquidez) y Flujo de dinero (período).
+4. **Limpieza opcional de movimientos de seed en `transactions`**: Hay 4 filas seed mezcladas con 5 `asset_removed` en producción; requiere decisión explícita del propietario.
 
 ---
 
-## 5. Próximos pasos sugeridos (Fase 1B / Fase 2)
+## 5. Próximos pasos sugeridos (cierre de Fase 1A.1 / Fase 1B)
 
-1. Cerrar la brecha de seguridad RLS mediante API Routes protegidas en servidor o autenticación privada de un clic sin fricción.
-2. Permitir limpieza guiada de registros demo vs reales en Supabase.
-3. Evolución visual progresiva de CHICHA (desbloqueo de vestimenta, accesorios y mejoras de escenario basadas en hitos financieros reales aprobados por el usuario).
-4. Configuración de ESLint v9 flat config + CI en GitHub Actions.
+1. Recibir la caricatura de referencia y actualizar CHICHA + escenario con fidelidad máxima, capturas comparativas y video corto de las 6 animaciones e interacciones.
+2. Ejecutar con aprobación explícita del propietario el procedimiento de cierre RLS con Supabase Auth + sesión persistente (`001_harden_rls_and_migrate_owner.sql`).
+3. Aprobar y aplicar el modelo contable de partida doble limpia (Patrimonio neto vs. Dinero disponible vs. Flujo mensual) y eliminar el límite de 80 filas en los totales.
+4. Agregar workflow de CI en GitHub Actions ejecutando `npm run lint`, `npx tsc --noEmit`, `npm test` y `npm run build`.
