@@ -1,4 +1,9 @@
-import { getSupabaseClient } from '@/utils/supabase/client'
+import { getSupabaseClient, isIsolatedPreviewMode } from '@/utils/supabase/client'
+
+function getAuthorizedProductionClient() {
+  if (isIsolatedPreviewMode()) return null
+  return getSupabaseClient()
+}
 import type {
   AssetRow,
   DashboardSnapshot,
@@ -11,7 +16,7 @@ import type {
 import { buildBaselineProgression, computeLifeMetrics } from '@/lib/rpgLogic'
 
 export async function fetchSupabaseDashboard(userId: string): Promise<DashboardSnapshot> {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) throw new Error('Supabase no configurado')
 
   const [profileRes, debtsRes, assetsRes, physRes, txRes] = await Promise.all([
@@ -79,7 +84,7 @@ export async function syncProfileProgress(
   userId: string,
   patch: Pick<ProfileRow, 'current_level' | 'current_xp' | 'net_worth'>,
 ) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('profiles').update(patch).eq('id', userId)
   if (error) throw error
@@ -89,7 +94,7 @@ export async function insertTransactionRow(
   userId: string,
   payload: { type: TransactionType; amount: number; description: string },
 ): Promise<TransactionRow | null> {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('transactions')
@@ -109,7 +114,7 @@ export async function updateDebtRow(
   debtId: string,
   patch: Partial<Pick<DebtRow, 'paid_amount' | 'total_amount' | 'is_active'>>,
 ) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('debts').update(patch).eq('id', debtId)
   if (error) throw error
@@ -119,7 +124,7 @@ export async function insertDebtRow(
   userId: string,
   payload: { name: string; total_amount: number },
 ): Promise<DebtRow | null> {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('debts')
@@ -140,7 +145,7 @@ export async function insertAssetRow(
   userId: string,
   payload: { name: string; value_amount: number; asset_category: string },
 ): Promise<AssetRow | null> {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('assets')
@@ -157,7 +162,7 @@ export async function insertAssetRow(
 }
 
 export async function updateAssetRow(assetId: string, valueAmount: number) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client
     .from('assets')
@@ -167,7 +172,7 @@ export async function updateAssetRow(assetId: string, valueAmount: number) {
 }
 
 export async function deleteAssetRow(assetId: string) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('assets').delete().eq('id', assetId)
   if (error) throw error
@@ -177,7 +182,7 @@ export async function updatePhysicalStatsRow(
   physicalId: string,
   patch: Partial<Pick<PhysicalStatsRow, 'weight_kg' | 'target_weight_kg' | 'sportclub_sessions_week'>>,
 ) {
-  const client = getSupabaseClient()
+  const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('physical_stats').update(patch).eq('id', physicalId)
   if (error) throw error

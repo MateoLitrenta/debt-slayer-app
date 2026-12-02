@@ -13,6 +13,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import AssetsPanel from '@/components/AssetsPanel'
+import AuthGatePanel from '@/components/AuthGatePanel'
 import CashFlowDeck from '@/components/CashFlowDeck'
 import DebtCard from '@/components/DebtCard'
 import HeroSection from '@/components/HeroSection'
@@ -35,6 +36,11 @@ import {
   updatePhysicalStatsRow,
 } from '@/lib/lifeRpgService'
 import {
+  canPersistFinancialChange,
+  isStrictSupabaseAuthEnabled,
+  validateOwnerSession,
+} from '@/lib/authGuard'
+import {
   DEMO_USER_ID,
   WEEKLY_WORKOUT_GOAL,
   applyXpProgression,
@@ -49,9 +55,13 @@ import {
   type IncomePreset,
 } from '@/lib/rpgLogic'
 import type { DashboardSnapshot, DebtRow, TransactionRow, TransactionType } from '@/types/database'
-import { isIsolatedPreviewMode, isSupabaseConfigured } from '@/utils/supabase/client'
+import {
+  getSupabaseClient,
+  isIsolatedPreviewMode,
+  isSupabaseConfigured,
+} from '@/utils/supabase/client'
 
-const CHICHA_USER_ID = DEMO_USER_ID
+const LEGACY_FALLBACK_USER_ID = DEMO_USER_ID
 
 interface ToastState {
   id: number
@@ -66,6 +76,11 @@ export default function LifeRpgDashboard() {
   const [energyPct, setEnergyPct] = useState(74)
   const [isSandbox, setIsSandbox] = useState(false)
   const [dbConnected, setDbConnected] = useState(false)
+  const [authenticatedOwnerId, setAuthenticatedOwnerId] = useState<string | null>(null)
+  const [authBlockReason, setAuthBlockReason] = useState<
+    'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden' | null
+  >(null)
+  const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
   const [initialLoading, setInitialLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
@@ -111,23 +126,60 @@ export default function LifeRpgDashboard() {
     [],
   )
 
-  // Hidratación segura: en Preview / Sandbox usa datos sintéticos aislados sin tocar producción
+  const strictAuthEnabled = isStrictSupabaseAuthEnabled()
+  const activeUserId = strictAuthEnabled
+    ? (authenticatedOwnerId ?? '')
+    : LEGACY_FALLBACK_USER_ID
+
+  // Hidratación segura: en Preview / Sandbox usa datos sintéticos aislados sin tocar producción.
+  // Si NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true, exige sesión persistente válida del propietario (auth.uid()).
   useEffect(() => {
     const isolated = isIsolatedPreviewMode()
     setIsSandbox(isolated)
 
     if (isolated || !isSupabaseConfigured()) {
       setDbConnected(false)
+      setAuthBlockReason(null)
       setInitialLoading(false)
       return
     }
 
     let active = true
+    const client = getSupabaseClient()
+
     async function hydrateChicha() {
       setSyncing(true)
       setSyncError(null)
       try {
-        const snapshot = await fetchSupabaseDashboard(CHICHA_USER_ID)
+        let targetUserId = LEGACY_FALLBACK_USER_ID
+
+        if (strictAuthEnabled) {
+          if (!client) {
+            if (active) setAuthBlockReason('unauthenticated')
+            return
+          }
+          const {
+            data: { session },
+          } = await client.auth.getSession()
+          const check = validateOwnerSession(session?.user, { isSandbox: isolated })
+          if (!check.authorized || !check.userId) {
+            if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              if (check.reason !== 'sandbox_isolated' && check.reason !== 'ok') {
+                setAuthBlockReason(check.reason)
+              }
+            }
+            return
+          }
+          targetUserId = check.userId
+          if (active) {
+            setAuthenticatedOwnerId(check.userId)
+            setAuthBlockReason(null)
+          }
+        }
+
+        const snapshot = await fetchSupabaseDashboard(targetUserId)
         if (!active) return
         setData(snapshot)
         setEnergyPct(Math.min(100, 50 + snapshot.physical.sportclub_sessions_week * 10))
@@ -149,12 +201,26 @@ export default function LifeRpgDashboard() {
     }
 
     hydrateChicha()
+
+    const authSubscription =
+      strictAuthEnabled && client
+        ? client.auth.onAuthStateChange(() => {
+            if (active) setAuthRefreshNonce((n) => n + 1)
+          }).data.subscription
+        : null
+
     return () => {
       active = false
+      authSubscription?.unsubscribe()
     }
-  }, [])
+  }, [strictAuthEnabled, authRefreshNonce])
 
-  const canPersistToDb = dbConnected && !isSandbox
+  const canPersistToDb = canPersistFinancialChange({
+    isSandbox,
+    dbConnected,
+    strictAuthEnabled,
+    authenticatedOwnerId,
+  })
   const showStatePreviewControls =
     isSandbox || process.env.NODE_ENV === 'development'
 
@@ -175,7 +241,7 @@ export default function LifeRpgDashboard() {
     description: string,
   ): TransactionRow => ({
     id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    user_id: CHICHA_USER_ID,
+    user_id: activeUserId || DEMO_USER_ID,
     type,
     amount,
     description,
@@ -238,12 +304,12 @@ export default function LifeRpgDashboard() {
       setSyncing(true)
       try {
         await Promise.all([
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: txType,
             amount: amountUsd,
             description: txDesc,
           }),
-          syncProfileProgress(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, {
             current_level: nextLevel,
             current_xp: nextXp,
             net_worth: nextMetrics.netWorth,
@@ -297,12 +363,12 @@ export default function LifeRpgDashboard() {
       setSyncing(true)
       try {
         await Promise.all([
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: 'ant_expense',
             amount: preset.amountUsd,
             description: txDesc,
           }),
-          syncProfileProgress(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, {
             current_level: data.profile.current_level,
             current_xp: data.profile.current_xp,
             net_worth: nextMetrics.netWorth,
@@ -397,12 +463,12 @@ export default function LifeRpgDashboard() {
       try {
         await Promise.all([
           updateDebtRow(debtId, { paid_amount: nextPaid, is_active: !debtCancelled }),
-          syncProfileProgress(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, {
             current_level: nextLevel,
             current_xp: nextXp,
             net_worth: nextMetrics.netWorth,
           }),
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: 'debt_attack',
             amount: effectivePayment,
             description: txDescription,
@@ -467,12 +533,12 @@ export default function LifeRpgDashboard() {
       setSyncing(true)
       try {
         const ops: Array<Promise<unknown>> = [
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: txType,
             amount: totalXp,
             description: txDesc,
           }),
-          syncProfileProgress(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, {
             current_level: nextLevel,
             current_xp: nextXp,
             net_worth: metrics.netWorth,
@@ -506,7 +572,7 @@ export default function LifeRpgDashboard() {
       )
       const tempAsset = {
         id: `asset-${Date.now()}`,
-        user_id: CHICHA_USER_ID,
+        user_id: activeUserId,
         name: payload.label.trim(),
         value_amount: payload.amount,
         asset_category: payload.category,
@@ -553,7 +619,7 @@ export default function LifeRpgDashboard() {
       if (canPersistToDb) {
         setSyncing(true)
         try {
-          const inserted = await insertAssetRow(CHICHA_USER_ID, {
+          const inserted = await insertAssetRow(activeUserId, {
             name: tempAsset.name,
             value_amount: tempAsset.value_amount,
             asset_category: tempAsset.asset_category,
@@ -565,12 +631,12 @@ export default function LifeRpgDashboard() {
             }))
           }
           await Promise.all([
-            syncProfileProgress(CHICHA_USER_ID, {
+            syncProfileProgress(activeUserId, {
               current_level: nextLevel,
               current_xp: nextXp,
               net_worth: nextMetrics.netWorth,
             }),
-            insertTransactionRow(CHICHA_USER_ID, {
+            insertTransactionRow(activeUserId, {
               type: 'asset_added',
               amount: payload.amount,
               description: txDesc,
@@ -588,7 +654,7 @@ export default function LifeRpgDashboard() {
     if (mode === 'debt') {
       const tempDebt: DebtRow = {
         id: `debt-${Date.now()}`,
-        user_id: CHICHA_USER_ID,
+        user_id: activeUserId,
         name: payload.label.trim(),
         total_amount: payload.amount,
         paid_amount: 0,
@@ -629,7 +695,7 @@ export default function LifeRpgDashboard() {
       if (canPersistToDb) {
         setSyncing(true)
         try {
-          const inserted = await insertDebtRow(CHICHA_USER_ID, {
+          const inserted = await insertDebtRow(activeUserId, {
             name: tempDebt.name,
             total_amount: tempDebt.total_amount,
           })
@@ -640,12 +706,12 @@ export default function LifeRpgDashboard() {
             }))
           }
           await Promise.all([
-            syncProfileProgress(CHICHA_USER_ID, {
+            syncProfileProgress(activeUserId, {
               current_level: data.profile.current_level,
               current_xp: data.profile.current_xp,
               net_worth: nextMetrics.netWorth,
             }),
-            insertTransactionRow(CHICHA_USER_ID, {
+            insertTransactionRow(activeUserId, {
               type: 'debt_increase',
               amount: payload.amount,
               description: txDesc,
@@ -706,12 +772,12 @@ export default function LifeRpgDashboard() {
         try {
           await Promise.all([
             updateDebtRow(target.id, { total_amount: nextTotal, is_active: true }),
-            syncProfileProgress(CHICHA_USER_ID, {
+            syncProfileProgress(activeUserId, {
               current_level: data.profile.current_level,
               current_xp: data.profile.current_xp,
               net_worth: nextMetrics.netWorth,
             }),
-            insertTransactionRow(CHICHA_USER_ID, {
+            insertTransactionRow(activeUserId, {
               type: 'debt_increase',
               amount: payload.amount,
               description: txDesc,
@@ -772,12 +838,12 @@ export default function LifeRpgDashboard() {
         setSyncing(true)
         try {
           await Promise.all([
-            insertTransactionRow(CHICHA_USER_ID, {
+            insertTransactionRow(activeUserId, {
               type: 'extra_income',
               amount: payload.amount,
               description: txDesc,
             }),
-            syncProfileProgress(CHICHA_USER_ID, {
+            syncProfileProgress(activeUserId, {
               current_level: nextLevel,
               current_xp: nextXp,
               net_worth: nextMetrics.netWorth,
@@ -829,12 +895,12 @@ export default function LifeRpgDashboard() {
         setSyncing(true)
         try {
           await Promise.all([
-            insertTransactionRow(CHICHA_USER_ID, {
+            insertTransactionRow(activeUserId, {
               type: 'ant_expense',
               amount: payload.amount,
               description: txDesc,
             }),
-            syncProfileProgress(CHICHA_USER_ID, {
+            syncProfileProgress(activeUserId, {
               current_level: data.profile.current_level,
               current_xp: data.profile.current_xp,
               net_worth: nextMetrics.netWorth,
@@ -884,12 +950,12 @@ export default function LifeRpgDashboard() {
       try {
         await Promise.all([
           updateAssetRow(assetId, newValue),
-          syncProfileProgress(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, {
             current_level: data.profile.current_level,
             current_xp: data.profile.current_xp,
             net_worth: nextMetrics.netWorth,
           }),
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: 'asset_updated',
             amount: newValue,
             description: txDesc,
@@ -935,12 +1001,12 @@ export default function LifeRpgDashboard() {
       try {
         await Promise.all([
           deleteAssetRow(assetId),
-          syncProfileProgress(CHICHA_USER_ID, {
+          syncProfileProgress(activeUserId, {
             current_level: data.profile.current_level,
             current_xp: data.profile.current_xp,
             net_worth: nextMetrics.netWorth,
           }),
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: 'asset_removed',
             amount: target.value_amount,
             description: txDesc,
@@ -993,7 +1059,7 @@ export default function LifeRpgDashboard() {
             weight_kg: currentKg,
             target_weight_kg: targetKg,
           }),
-          insertTransactionRow(CHICHA_USER_ID, {
+          insertTransactionRow(activeUserId, {
             type: 'weight_update',
             amount: currentKg,
             description: txDesc,
@@ -1005,6 +1071,15 @@ export default function LifeRpgDashboard() {
         setSyncing(false)
       }
     }
+  }
+
+  if (strictAuthEnabled && !isSandbox && authBlockReason) {
+    return (
+      <AuthGatePanel
+        reason={authBlockReason}
+        onSignedIn={() => setAuthRefreshNonce((n) => n + 1)}
+      />
+    )
   }
 
   return (
