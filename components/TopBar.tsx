@@ -4,8 +4,10 @@ import {
   Activity,
   Cloud,
   FlaskConical,
+  LogOut,
   Plus,
   ShieldAlert,
+  SlidersHorizontal,
   TrendingUp,
   Wallet,
 } from 'lucide-react'
@@ -18,6 +20,9 @@ interface TopBarProps {
   syncing: boolean
   dbConnected: boolean
   isSandbox: boolean
+  canSignOut?: boolean
+  onSignOut?: () => void
+  onOpenInitialSetup: () => void
   onOpenIncome: () => void
   onOpenExpense: () => void
   onOpenAddDebt: () => void
@@ -30,6 +35,9 @@ export default function TopBar({
   syncing,
   dbConnected,
   isSandbox,
+  canSignOut = false,
+  onSignOut,
+  onOpenInitialSetup,
   onOpenIncome,
   onOpenExpense,
   onOpenAddDebt,
@@ -140,6 +148,28 @@ export default function TopBar({
             <Plus className="h-3.5 w-3.5 text-slate-400" />
             <span>Nueva deuda</span>
           </button>
+
+          <button
+            type="button"
+            onClick={onOpenInitialSetup}
+            title="Cargar o ajustar saldos iniciales (Banco, Efectivo y cotización)"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-[#14171e] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-[#00e5ff]/50 hover:text-[#00e5ff] sm:px-3"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Saldos</span>
+          </button>
+
+          {canSignOut && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              title="Cerrar sesión privada"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-[#14171e] px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:border-[#ff2e55]/50 hover:text-[#ff6b85]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Salir</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

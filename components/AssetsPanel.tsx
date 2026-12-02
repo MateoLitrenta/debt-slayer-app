@@ -16,7 +16,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import { formatUsd } from '@/lib/rpgLogic'
+import { formatCurrencyAmount, formatUsd } from '@/lib/rpgLogic'
 import type { AssetRow } from '@/types/database'
 
 function getAssetIcon(category: string, name: string) {
@@ -124,10 +124,18 @@ export default function AssetsPanel({
                     </div>
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold text-white">{asset.name}</div>
-                      <div className="font-mono-num flex items-center gap-2 text-[11px] text-slate-400">
+                      <div className="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
                         <span>{asset.asset_category}</span>
                         <span className="text-slate-600">·</span>
                         <span className="text-[#00e5ff]">{sharePct}% del total</span>
+                        {asset.currency === 'ARS' && asset.original_amount ? (
+                          <>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-slate-300">
+                              {formatCurrencyAmount(asset.original_amount, 'ARS')}
+                            </span>
+                          </>
+                        ) : null}
                       </div>
                     </div>
                   </div>

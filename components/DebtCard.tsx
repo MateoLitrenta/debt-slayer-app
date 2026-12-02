@@ -8,7 +8,13 @@ import {
   TrendingUp,
   WalletCards,
 } from 'lucide-react'
-import { formatUsd, getDebtPriority, getDebtRemaining } from '@/lib/rpgLogic'
+import {
+  formatCurrencyAmount,
+  formatDebtCategoryLabel,
+  formatUsd,
+  getDebtPriority,
+  getDebtRemaining,
+} from '@/lib/rpgLogic'
 import type { DebtRow } from '@/types/database'
 
 const PRIORITY_STYLES = {
@@ -110,8 +116,14 @@ export default function DebtCard({
                   >
                     {isPaidOff ? 'SALDADA' : `PRIORIDAD ${priority}`}
                   </span>
+                  <span className="font-mono-num rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                    {formatDebtCategoryLabel(debt.debt_category)}
+                  </span>
                   <span className="font-mono-num text-[11px] text-slate-400">
                     Total inicial: {formatUsd(total)}
+                    {debt.currency === 'ARS' && debt.original_amount
+                      ? ` (${formatCurrencyAmount(debt.original_amount, 'ARS')})`
+                      : ''}
                   </span>
                 </div>
                 <h3

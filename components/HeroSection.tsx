@@ -19,11 +19,16 @@ interface HeroSectionProps {
   previewStateOverride: ChichaState | null
   onPreviewStateChange: (state: ChichaState | null) => void
   showStatePreviewControls: boolean
+  onOpenInitialSetup: () => void
   metrics: {
+    bankBalanceUsd: number
+    cashBalanceUsd: number
+    totalLiquidity: number
     totalAssets: number
     totalIncome: number
     totalDebt: number
     totalExpenses: number
+    monthlyNetFlow: number
     availableMoney: number
     netWorth: number
     debtPaidPct: number
@@ -45,6 +50,7 @@ export default function HeroSection({
   previewStateOverride,
   onPreviewStateChange,
   showStatePreviewControls,
+  onOpenInitialSetup,
   metrics,
   financialHealth,
   eventFeedback,
@@ -54,10 +60,12 @@ export default function HeroSection({
   const xpPercent = Math.min(100, Math.round((profile.current_xp / xpToNext) * 100))
   const {
     phase,
+    bankBalanceUsd,
+    cashBalanceUsd,
+    totalLiquidity,
     totalAssets,
-    totalIncome,
     totalDebt,
-    totalExpenses,
+    monthlyNetFlow,
     availableMoney,
     netWorth,
     amountToNextPhase,
@@ -310,7 +318,7 @@ export default function HeroSection({
 
           <div className="neu-inset flex flex-col items-center justify-center rounded-xl px-3 py-5 text-center">
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
-              (Activos + Ingresos) − (Deudas + Gastos)
+              Liquidez + Activos − Deudas
             </span>
             <div
               className={`font-mono-num mt-2 text-3xl font-bold tracking-tight transition-colors duration-300 ${
@@ -333,34 +341,47 @@ export default function HeroSection({
             </span>
           </div>
 
-          {/* Dinero disponible del flujo */}
-          <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-3">
-            <span className="font-mono-num flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-              <Wallet className="h-3.5 w-3.5 text-[#00e5ff]" />
-              Dinero disponible
-            </span>
-            <span
-              className={`font-mono-num text-sm font-bold ${
-                availableMoney >= 0 ? 'text-[#00e5ff]' : 'text-orange-400'
-              }`}
-            >
-              {formatSignedUsd(availableMoney)}
-            </span>
+          {/* Dinero disponible real (Banco + Efectivo) */}
+          <div className="neu-inset space-y-2 rounded-xl px-3.5 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono-num flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                <Wallet className="h-3.5 w-3.5 text-[#00e5ff]" />
+                Dinero disponible
+              </span>
+              <span
+                className={`font-mono-num text-sm font-bold ${
+                  availableMoney >= 0 ? 'text-[#00e5ff]' : 'text-orange-400'
+                }`}
+              >
+                {formatSignedUsd(availableMoney)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.05] pt-1.5 font-mono-num text-[10px] text-slate-400">
+              <span>Banco: {formatUsd(bankBalanceUsd)}</span>
+              <span>Efectivo: {formatUsd(cashBalanceUsd)}</span>
+              <button
+                type="button"
+                onClick={onOpenInitialSetup}
+                className="cursor-pointer font-semibold text-[#00e5ff] hover:underline"
+              >
+                Ajustar
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Desglose exacto de 4 términos */}
+        {/* Desglose contable exacto (Stock + Flujo mensual separado) */}
         <div className="mt-4 space-y-2">
+          <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
+            <span className="font-mono-num text-[11px] text-slate-400">+ Liquidez</span>
+            <span className="font-mono-num text-xs font-bold text-[#00e5ff]">
+              {formatSignedUsd(totalLiquidity)}
+            </span>
+          </div>
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
             <span className="font-mono-num text-[11px] text-slate-400">+ Activos</span>
             <span className="font-mono-num text-xs font-bold text-[#00ff9d]">
               +{formatUsd(totalAssets)}
-            </span>
-          </div>
-          <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
-            <span className="font-mono-num text-[11px] text-slate-400">+ Ingresos</span>
-            <span className="font-mono-num text-xs font-bold text-[#00e5ff]">
-              +{formatUsd(totalIncome)}
             </span>
           </div>
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
@@ -370,9 +391,13 @@ export default function HeroSection({
             </span>
           </div>
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
-            <span className="font-mono-num text-[11px] text-slate-400">− Gastos</span>
-            <span className="font-mono-num text-xs font-bold text-orange-400">
-              -{formatUsd(totalExpenses)}
+            <span className="font-mono-num text-[11px] text-slate-400">Flujo del mes</span>
+            <span
+              className={`font-mono-num text-xs font-bold ${
+                monthlyNetFlow >= 0 ? 'text-[#00ff9d]' : 'text-orange-400'
+              }`}
+            >
+              {formatSignedUsd(monthlyNetFlow)}
             </span>
           </div>
         </div>

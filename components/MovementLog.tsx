@@ -31,6 +31,7 @@ export default function MovementLog({ entries }: { entries: TransactionRow[] }) 
       return (
         item.type === 'ant_expense' ||
         item.type === 'extra_expense' ||
+        item.type === 'card_expense' ||
         item.type === 'debt_increase' ||
         item.type === 'asset_removed'
       )
@@ -55,9 +56,13 @@ export default function MovementLog({ entries }: { entries: TransactionRow[] }) 
         return { prefix: '[ING]', text: 'text-[#00e5ff]' }
       case 'ant_expense':
       case 'extra_expense':
+      case 'card_expense':
       case 'debt_increase':
       case 'asset_removed':
         return { prefix: '[GAS]', text: 'text-[#ff4d6d]' }
+      case 'initial_balance':
+      case 'debt_initial':
+        return { prefix: '[INI]', text: 'text-amber-300' }
       case 'workout_checkin':
       case 'habit_xp':
       case 'weight_update':

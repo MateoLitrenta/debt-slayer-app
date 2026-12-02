@@ -1,18 +1,32 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { CheckCircle2, CreditCard, Sparkles, X, Zap } from 'lucide-react'
+import { Banknote, CheckCircle2, CreditCard, Landmark, Sparkles, Wallet, X, Zap } from 'lucide-react'
 import { calculatePaymentXp, formatUsd, getDebtRemaining } from '@/lib/rpgLogic'
-import type { DebtRow } from '@/types/database'
+import type { DebtPaymentSource, DebtRow } from '@/types/database'
 
 interface PayDebtModalProps {
   debt: DebtRow | null
+  bankBalanceUsd: number
+  cashBalanceUsd: number
   onClose: () => void
-  onConfirm: (payload: { debtId: string; amount: number; note: string }) => void
+  onConfirm: (payload: {
+    debtId: string
+    amount: number
+    source: DebtPaymentSource
+    note: string
+  }) => void
 }
 
-export default function PayDebtModal({ debt, onClose, onConfirm }: PayDebtModalProps) {
+export default function PayDebtModal({
+  debt,
+  bankBalanceUsd,
+  cashBalanceUsd,
+  onClose,
+  onConfirm,
+}: PayDebtModalProps) {
   const [rawAmount, setRawAmount] = useState('')
+  const [source, setSource] = useState<DebtPaymentSource>('bank')
   const [note, setNote] = useState('')
 
   useEffect(() => {
@@ -20,6 +34,7 @@ export default function PayDebtModal({ debt, onClose, onConfirm }: PayDebtModalP
     const remaining = getDebtRemaining(debt)
     const suggested = Math.min(remaining, Math.max(50, Math.round((remaining * 0.25) / 10) * 10))
     setRawAmount(String(suggested))
+    setSource('bank')
     setNote('')
   }, [debt])
 
@@ -53,12 +68,24 @@ export default function PayDebtModal({ debt, onClose, onConfirm }: PayDebtModalP
     { label: 'Cancelar 100%', value: remaining, full: true },
   ]
 
+  const sourceOptions: Array<{
+    id: DebtPaymentSource
+    label: string
+    sub: string
+    icon: typeof Landmark
+  }> = [
+    { id: 'bank', label: 'Banco', sub: formatUsd(bankBalanceUsd), icon: Landmark },
+    { id: 'cash', label: 'Efectivo', sub: formatUsd(cashBalanceUsd), icon: Banknote },
+    { id: 'external', label: 'Externo', sub: 'Sin descontar caja', icon: Wallet },
+  ]
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (effectivePayment <= 0) return
     onConfirm({
       debtId: debt.id,
       amount: effectivePayment,
+      source,
       note,
     })
   }
@@ -97,7 +124,7 @@ export default function PayDebtModal({ debt, onClose, onConfirm }: PayDebtModalP
           </button>
         </div>
 
-        {/* Proyección del saldo */}
+        {/* Proyección del saldo y efecto contable real */}
         <div className="neu-inset mt-5 rounded-xl p-4">
           <div className="mb-2 flex items-center justify-between text-xs">
             <span className="font-mono-num text-slate-400">Saldo proyectado</span>
@@ -132,9 +159,48 @@ export default function PayDebtModal({ debt, onClose, onConfirm }: PayDebtModalP
               </span>
             )}
           </div>
+
+          <p className="mt-2 border-t border-white/[0.06] pt-2 font-mono-num text-[10px] text-slate-400">
+            {source === 'external'
+              ? 'Pago externo: reduce deuda sin descontar tu liquidez registrada.'
+              : `Partida doble: descuenta ${formatUsd(effectivePayment)} de ${source === 'bank' ? 'Banco' : 'Efectivo'} y reduce la deuda en igual monto (Δ Patrimonio neto = US$ 0).`}
+          </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          {/* Origen del pago */}
+          <div>
+            <span className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Origen del dinero
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {sourceOptions.map((opt) => {
+                const Icon = opt.icon
+                const active = source === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSource(opt.id)}
+                    className={`cursor-pointer rounded-xl border px-2.5 py-2 text-left transition ${
+                      active
+                        ? 'border-[#00e5ff]/60 bg-[#00e5ff]/12 text-white'
+                        : 'border-white/[0.08] bg-[#12151b] text-slate-400 hover:border-white/20 hover:text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#00e5ff]' : 'text-slate-500'}`} />
+                      <span>{opt.label}</span>
+                    </div>
+                    <div className="font-mono-num mt-0.5 truncate text-[10px] text-slate-400">
+                      {opt.sub}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           <div>
             <label
               htmlFor="pay-debt-usd"

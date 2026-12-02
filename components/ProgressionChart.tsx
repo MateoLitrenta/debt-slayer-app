@@ -37,7 +37,7 @@ function FinancialTooltip({ active, payload, label }: CustomTooltipProps) {
           <div className="flex items-center justify-between gap-5">
             <span className="flex items-center gap-1.5 text-slate-300">
               <span className="h-2 w-2 rounded-full bg-[#00ff9d]" />
-              Activos e ingresos
+              Activos + liquidez
             </span>
             <span className="font-bold text-[#00ff9d]">{formatUsd(assetsPoint.value)}</span>
           </div>
@@ -46,7 +46,7 @@ function FinancialTooltip({ active, payload, label }: CustomTooltipProps) {
           <div className="flex items-center justify-between gap-5">
             <span className="flex items-center gap-1.5 text-slate-300">
               <span className="h-2 w-2 rounded-full bg-[#ff2e55]" />
-              Deudas y gastos
+              Deudas pendientes
             </span>
             <span className="font-bold text-[#ff4d6d]">{formatUsd(debtPoint.value)}</span>
           </div>
@@ -88,7 +88,7 @@ export default function ProgressionChart({ data }: { data: ProgressionPoint[] })
               Evolución financiera (USD)
             </h2>
             <p className="font-mono-num text-[11px] text-slate-400">
-              Deudas, activos y patrimonio neto a lo largo del tiempo
+              Snapshots reales registrados · Sin valores históricos ficticios
             </p>
           </div>
         </div>

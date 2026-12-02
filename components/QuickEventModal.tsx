@@ -2,34 +2,88 @@
 
 import { useEffect, useState } from 'react'
 import { Package, PlusCircle, Receipt, ShieldAlert, TrendingUp, X } from 'lucide-react'
-import { EXPENSE_PRESETS, INCOME_PRESETS } from '@/lib/rpgLogic'
-import type { DebtRow } from '@/types/database'
+import {
+  EXPENSE_PRESETS,
+  INCOME_PRESETS,
+  convertToUsd,
+  formatUsd,
+  getEffectiveUsdArsRate,
+} from '@/lib/rpgLogic'
+import type {
+  AssetFundingSource,
+  CurrencyCode,
+  DebtCategory,
+  DebtRow,
+  ExpensePaymentSource,
+  LiquidityAccount,
+} from '@/types/database'
 
 export type QuickModalMode = 'income' | 'expense' | 'debt-increase' | 'debt' | 'asset' | null
 
-const ASSET_CATEGORIES = ['Tecnología', 'Hardware', 'Liquidez', 'Inversión', 'Propiedad']
+const ASSET_CATEGORIES = ['Tecnología', 'Hardware', 'Inversión', 'Ahorro', 'Propiedad']
+
+export interface QuickEventPayload {
+  debtId?: string
+  amountUsd: number
+  originalAmount: number
+  currency: CurrencyCode
+  label: string
+  category: string
+  liquidityAccount?: LiquidityAccount
+  expenseSource?: ExpensePaymentSource
+  cardDebtId?: string
+  assetFunding?: AssetFundingSource
+  debtCategory?: DebtCategory
+  isInitialDebt?: boolean
+}
 
 interface QuickEventModalProps {
   mode: QuickModalMode
   targetDebt: DebtRow | null
+  activeDebts: DebtRow[]
+  usdArsRate: number
   onClose: () => void
-  onSubmit: (
-    mode: Exclude<QuickModalMode, null>,
-    payload: { debtId?: string; amount: number; label: string; category: string },
-  ) => void
+  onSubmit: (mode: Exclude<QuickModalMode, null>, payload: QuickEventPayload) => void
 }
 
 export default function QuickEventModal({
   mode,
   targetDebt,
+  activeDebts,
+  usdArsRate,
   onClose,
   onSubmit,
 }: QuickEventModalProps) {
   const [amount, setAmount] = useState('')
+  const [currency, setCurrency] = useState<CurrencyCode>('USD')
   const [label, setLabel] = useState('')
   const [category, setCategory] = useState('Tecnología')
+  const [liquidityAccount, setLiquidityAccount] = useState<LiquidityAccount>('bank')
+  const [expenseSource, setExpenseSource] = useState<ExpensePaymentSource>('bank')
+  const [cardDebtId, setCardDebtId] = useState<string>('')
+  const [assetFunding, setAssetFunding] = useState<AssetFundingSource>('initial')
+  const [debtCategory, setDebtCategory] = useState<DebtCategory>('card')
+  const [isInitialDebt, setIsInitialDebt] = useState(true)
+
+  const rate = getEffectiveUsdArsRate(usdArsRate)
+  const cardDebts = activeDebts.filter(
+    (d) =>
+      d.debt_category === 'card' ||
+      d.name.toLowerCase().includes('tarjeta') ||
+      d.name.toLowerCase().includes('visa') ||
+      d.name.toLowerCase().includes('master'),
+  )
+  const selectableCards = cardDebts.length > 0 ? cardDebts : activeDebts
 
   useEffect(() => {
+    setCurrency('USD')
+    setLiquidityAccount('bank')
+    setExpenseSource('bank')
+    setAssetFunding('initial')
+    setDebtCategory('card')
+    setIsInitialDebt(true)
+    setCardDebtId(selectableCards[0]?.id ?? '')
+
     if (mode === 'income') {
       setAmount('650')
       setLabel('MSL Factory (Proyectos web y automatizaciones)')
@@ -45,8 +99,9 @@ export default function QuickEventModal({
     } else if (mode === 'asset') {
       setAmount('320')
       setLabel('')
-      setCategory('Hardware')
+      setCategory('Tecnología')
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, targetDebt])
 
   useEffect(() => {
@@ -60,16 +115,17 @@ export default function QuickEventModal({
 
   if (!mode) return null
 
-  const numericAmount = Number(String(amount).replace(/[^\d]/g, '')) || 0
+  const numericOriginal = Number(String(amount).replace(/[^\d]/g, '')) || 0
+  const amountUsd = convertToUsd(numericOriginal, currency, rate)
 
   const config = {
     income: {
       title: 'Registrar ingreso',
-      subtitle: 'Flujo de dinero entrante · Suma al patrimonio neto',
+      subtitle: 'Suma a tu dinero disponible y al flujo del mes',
       icon: TrendingUp,
       accent: 'text-[#00e5ff]',
       iconBox: 'border-[#00e5ff]/40 bg-[#00e5ff]/10 text-[#00e5ff]',
-      amountLabel: 'Importe del ingreso (USD)',
+      amountLabel: `Importe del ingreso (${currency})`,
       textLabel: 'Origen del ingreso',
       textPlaceholder: "Ej: St. Brendan's College, MSL Factory, Taykay, Zéilo...",
       buttonText: 'Confirmar ingreso',
@@ -78,65 +134,75 @@ export default function QuickEventModal({
     },
     expense: {
       title: 'Registrar gasto',
-      subtitle: 'Descuenta del saldo disponible e impacta salud financiera',
+      subtitle: 'Contabilidad exacta: descuenta caja o suma a tarjeta (nunca ambos)',
       icon: ShieldAlert,
       accent: 'text-[#ff4d6d]',
       iconBox: 'border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff4d6d]',
-      amountLabel: 'Importe del gasto (USD)',
+      amountLabel: `Importe del gasto (${currency})`,
       textLabel: 'Concepto del gasto',
-      textPlaceholder: 'Ej: Burger Couple, Sushi Crunch, Mi Gusto, Rappi...',
+      textPlaceholder: 'Ej: Supermercado, Burger Couple, Rappi, servicios...',
       buttonText: 'Confirmar gasto',
       buttonClass: 'btn-crimson-confirm',
     },
     'debt-increase': {
       title: `Sumar cargo a ${targetDebt?.name || 'deuda'}`,
-      subtitle: 'Incrementa el saldo pendiente de esta deuda',
+      subtitle: 'Incrementa el saldo pendiente sin descontar tu caja actual',
       icon: Receipt,
       accent: 'text-[#ff4d6d]',
       iconBox: 'border-[#ff2e55]/45 bg-[#ff2e55]/15 text-[#ff4d6d]',
-      amountLabel: 'Importe a sumar (USD)',
+      amountLabel: `Importe a sumar (${currency})`,
       textLabel: 'Motivo del cargo',
-      textPlaceholder: 'Ej: Nuevo consumo, cuotas, intereses...',
+      textPlaceholder: 'Ej: Nuevo consumo en cuotas, resumen, intereses...',
       buttonText: 'Sumar cargo',
       buttonClass: 'btn-crimson-confirm',
     },
     debt: {
       title: 'Nueva deuda',
-      subtitle: 'Registrar un nuevo compromiso financiero en USD',
+      subtitle: 'Deuda personal, tarjeta de crédito o préstamo (USD o ARS)',
       icon: PlusCircle,
       accent: 'text-amber-300',
       iconBox: 'border-amber-400/40 bg-amber-400/10 text-amber-300',
-      amountLabel: 'Monto total de la deuda (USD)',
+      amountLabel: `Saldo total de la deuda (${currency})`,
       textLabel: 'Nombre de la deuda',
-      textPlaceholder: 'Ej: Tarjeta Mastercard, Préstamo personal...',
+      textPlaceholder: 'Ej: Tarjeta Visa, Tarjeta Mastercard, Préstamo personal...',
       buttonText: 'Agregar deuda',
       buttonClass: 'btn-crimson-confirm',
     },
     asset: {
       title: 'Agregar activo',
-      subtitle: 'Bienes, equipamiento, liquidez o inversiones (USD)',
+      subtitle: 'Bienes o inversiones en USD o ARS con origen contable claro',
       icon: Package,
       accent: 'text-[#00ff9d]',
       iconBox: 'border-[#00ff9d]/40 bg-[#00ff9d]/10 text-[#00ff9d]',
-      amountLabel: 'Valor estimado (USD)',
+      amountLabel: `Valor estimado (${currency})`,
       textLabel: 'Nombre del activo',
-      textPlaceholder: 'Ej: MacBook Pro M5 Pro, PC Windows, Epson EcoTank...',
+      textPlaceholder: 'Ej: MacBook Pro, PC Windows, CEDEARs, Fondo en ARS...',
       buttonText: 'Guardar activo',
       buttonClass: 'btn-neon-primary',
     },
   }[mode]
 
   const Icon = config.icon
-  const isDisabled = numericAmount <= 0 || ((mode === 'debt' || mode === 'asset') && !label.trim())
+  const needsCardSelection = mode === 'expense' && expenseSource === 'card' && !cardDebtId
+  const isDisabled =
+    amountUsd <= 0 || ((mode === 'debt' || mode === 'asset') && !label.trim()) || needsCardSelection
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (isDisabled) return
     onSubmit(mode, {
       debtId: targetDebt?.id,
-      amount: numericAmount,
+      amountUsd,
+      originalAmount: numericOriginal,
+      currency,
       label,
       category,
+      liquidityAccount,
+      expenseSource,
+      cardDebtId: expenseSource === 'card' ? cardDebtId : undefined,
+      assetFunding,
+      debtCategory,
+      isInitialDebt,
     })
   }
 
@@ -146,12 +212,12 @@ export default function QuickEventModal({
       onClick={onClose}
     >
       <div
-        className="neu-panel relative w-full max-w-md overflow-hidden rounded-2xl border border-white/10 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+        className="neu-panel relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className={`flex h-10 w-10 items-center justify-center rounded-xl border ${config.iconBox}`}>
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${config.iconBox}`}>
               <Icon className="h-5 w-5" />
             </div>
             <div>
@@ -179,6 +245,7 @@ export default function QuickEventModal({
                 key={p.id}
                 type="button"
                 onClick={() => {
+                  setCurrency('USD')
                   setLabel(`${p.label} (${p.detail})`)
                   setAmount(String(p.amountUsd))
                 }}
@@ -197,6 +264,7 @@ export default function QuickEventModal({
                 key={p.id}
                 type="button"
                 onClick={() => {
+                  setCurrency('USD')
                   setLabel(`${p.label} (${p.subtitle})`)
                   setAmount(String(p.defaultAmountUsd))
                 }}
@@ -223,47 +291,234 @@ export default function QuickEventModal({
             />
           </div>
 
-          {mode === 'asset' && (
+          {/* Destino de ingreso (Banco / Efectivo) */}
+          {mode === 'income' && (
             <div>
-              <label className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Categoría
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {ASSET_CATEGORIES.map((cat) => (
+              <span className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Dónde ingresa el dinero
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: 'bank', label: 'Banco / Billetera' },
+                    { id: 'cash', label: 'Efectivo' },
+                  ] as const
+                ).map((opt) => (
                   <button
-                    key={cat}
+                    key={opt.id}
                     type="button"
-                    onClick={() => setCategory(cat)}
-                    className={`font-mono-num cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                      category === cat
-                        ? 'border-[#00ff9d]/65 bg-[#00ff9d]/15 text-[#00ff9d]'
+                    onClick={() => setLiquidityAccount(opt.id)}
+                    className={`font-mono-num cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                      liquidityAccount === opt.id
+                        ? 'border-[#00e5ff]/65 bg-[#00e5ff]/15 text-[#00e5ff]'
                         : 'border-white/[0.08] bg-[#12151b] text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {cat}
+                    {opt.label}
                   </button>
                 ))}
               </div>
             </div>
           )}
 
+          {/* Medio de pago en Gastos (evita doble conteo con tarjeta) */}
+          {mode === 'expense' && (
+            <div className="space-y-2">
+              <span className="font-mono-num block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Medio de pago
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'bank', label: 'Banco / Déb.' },
+                    { id: 'cash', label: 'Efectivo' },
+                    { id: 'card', label: 'Tarjeta' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={opt.id === 'card' && selectableCards.length === 0}
+                    onClick={() => setExpenseSource(opt.id)}
+                    className={`font-mono-num cursor-pointer rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                      expenseSource === opt.id
+                        ? 'border-[#ff2e55]/70 bg-[#ff2e55]/15 text-[#ff6b85]'
+                        : 'border-white/[0.08] bg-[#12151b] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {expenseSource === 'card' && selectableCards.length > 0 && (
+                <div>
+                  <label className="font-mono-num mb-1 block text-[10px] text-slate-400">
+                    Tarjeta / deuda donde se carga (no descuenta tu caja actual)
+                  </label>
+                  <select
+                    value={cardDebtId}
+                    onChange={(e) => setCardDebtId(e.target.value)}
+                    className="w-full rounded-xl border border-white/10 bg-[#0c0e13] px-3 py-2 text-xs text-white outline-none focus:border-[#ff2e55]/60"
+                  >
+                    {selectableCards.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tipo de deuda y marca de saldo inicial */}
+          {mode === 'debt' && (
+            <div className="space-y-2.5">
+              <div>
+                <span className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Tipo de deuda
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'card', label: 'Tarjeta' },
+                      { id: 'personal', label: 'Personal' },
+                      { id: 'loan', label: 'Préstamo' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDebtCategory(opt.id)}
+                      className={`font-mono-num cursor-pointer rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        debtCategory === opt.id
+                          ? 'border-amber-400/65 bg-amber-400/15 text-amber-200'
+                          : 'border-white/[0.08] bg-[#12151b] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-white/[0.07] bg-[#12151b] px-3 py-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={isInitialDebt}
+                  onChange={(e) => setIsInitialDebt(e.target.checked)}
+                  className="accent-[#00e5ff]"
+                />
+                <span>Es una deuda preexistente (saldo inicial, no es gasto del mes)</span>
+              </label>
+            </div>
+          )}
+
+          {/* Categoría y origen de fondos para Activos */}
+          {mode === 'asset' && (
+            <div className="space-y-3">
+              <div>
+                <label className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Categoría
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {ASSET_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategory(cat)}
+                      className={`font-mono-num cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                        category === cat
+                          ? 'border-[#00ff9d]/65 bg-[#00ff9d]/15 text-[#00ff9d]'
+                          : 'border-white/[0.08] bg-[#12151b] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Origen del dinero
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'initial', label: 'Preexistente' },
+                      { id: 'bank', label: 'Desde Banco' },
+                      { id: 'cash', label: 'Desde Efectivo' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAssetFunding(opt.id)}
+                      className={`font-mono-num cursor-pointer rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                        assetFunding === opt.id
+                          ? 'border-[#00ff9d]/65 bg-[#00ff9d]/15 text-[#00ff9d]'
+                          : 'border-white/[0.08] bg-[#12151b] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 font-mono-num text-[10px] text-slate-400">
+                  {assetFunding === 'initial'
+                    ? 'Bien preexistente / saldo inicial: suma al patrimonio sin descontar caja.'
+                    : `Compra con liquidez: descuenta ${formatUsd(amountUsd)} de ${assetFunding === 'bank' ? 'Banco' : 'Efectivo'} (Δ Patrimonio = US$ 0).`}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Moneda (USD / ARS) e importe */}
           <div>
-            <label className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              {config.amountLabel}
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                {config.amountLabel}
+              </label>
+              <div className="inline-flex rounded-lg border border-white/10 bg-[#0b0d12] p-0.5 font-mono-num text-[10px]">
+                {(['USD', 'ARS'] as const).map((curr) => (
+                  <button
+                    key={curr}
+                    type="button"
+                    onClick={() => setCurrency(curr)}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 font-bold transition ${
+                      currency === curr
+                        ? 'bg-[#00e5ff]/20 text-[#00e5ff]'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {curr}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="relative">
               <span className="font-mono-num pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">
-                US$
+                {currency === 'ARS' ? 'ARS' : 'US$'}
               </span>
               <input
                 type="text"
                 inputMode="numeric"
                 autoFocus={mode !== 'debt' && mode !== 'asset'}
-                value={amount ? Number(amount.replace(/[^\d]/g, '') || 0).toLocaleString('es-AR') : ''}
+                value={amount ? numericOriginal.toLocaleString('es-AR') : ''}
                 onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ''))}
                 className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-3 pl-14 pr-4 text-xl font-bold text-white outline-none transition focus:border-[#00ff9d]/60"
               />
             </div>
+
+            {currency === 'ARS' && numericOriginal > 0 && (
+              <p className="mt-1 font-mono-num text-[11px] text-[#00e5ff]">
+                Equivalente consolidado: <strong>{formatUsd(amountUsd)}</strong> (TC{' '}
+                {rate.toLocaleString('es-AR')} ARS/USD)
+              </p>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2.5 pt-2">
