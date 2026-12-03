@@ -53,6 +53,7 @@ import {
   persistAssetAdditionAtomic,
   persistDebtCreationAtomic,
   persistDebtPaymentAtomic,
+  persistDebtPriorityOrder,
   persistExpenseAtomic,
   persistIncomeAtomic,
   persistInitialBalancesAtomic,
@@ -82,8 +83,12 @@ import {
   deriveChichaState,
   formatCurrencyAmount,
   formatUsd,
-  getDebtRemaining,
+  getNextDebtPriorityOrder,
+  isDebtActive,
   isRegisteredNumber,
+  moveActiveDebtByOffset,
+  reorderActiveDebts,
+  sortActiveDebtsByPriority,
 } from '@/lib/rpgLogic'
 import type {
   CurrencyCode,
@@ -132,6 +137,8 @@ export default function LifeRpgDashboard() {
 
   const [initialSetupOpen, setInitialSetupOpen] = useState(false)
   const [selectedDebt, setSelectedDebt] = useState<DebtRow | null>(null)
+  const [draggingDebtId, setDraggingDebtId] = useState<string | null>(null)
+  const [dragOverDebtId, setDragOverDebtId] = useState<string | null>(null)
   const [quickModal, setQuickModal] = useState<{
     mode: QuickModalMode
     targetDebt: DebtRow | null
@@ -421,8 +428,8 @@ export default function LifeRpgDashboard() {
     cashBalanceUsd: rawCashUsd,
   })
   const financialHealth = computeFinancialHealthScore(metrics, healthSessionDelta)
-  const activeDebts = data.debts.filter((d) => getDebtRemaining(d) > 0 && d.is_active)
-  const paidDebts = data.debts.filter((d) => getDebtRemaining(d) <= 0 || !d.is_active)
+  const activeDebts = sortActiveDebtsByPriority(data.debts)
+  const paidDebts = data.debts.filter((d) => !isDebtActive(d))
   const orderedDebts = [...activeDebts, ...paidDebts]
 
   const derivedChichaState = deriveChichaState({
@@ -1355,6 +1362,7 @@ export default function LifeRpgDashboard() {
 
     if (mode === 'debt') {
       const debtCategory = payload.debtCategory ?? 'personal'
+      const nextPriorityOrder = getNextDebtPriorityOrder(data.debts)
       const tempDebt: DebtRow = {
         id: `debt-${Date.now()}`,
         user_id: activeUserId || DEMO_USER_ID,
@@ -1365,8 +1373,10 @@ export default function LifeRpgDashboard() {
         debt_category: debtCategory,
         currency: payload.currency,
         original_amount: payload.originalAmount,
+        priority_order: nextPriorityOrder,
+        created_at: new Date().toISOString(),
       }
-      const updatedDebts = [tempDebt, ...data.debts]
+      const updatedDebts = [...data.debts, tempDebt]
       const txType: TransactionType = payload.isInitialDebt ? 'debt_initial' : 'debt_increase'
       const txDesc = payload.isInitialDebt
         ? `Deuda preexistente registrada: ${tempDebt.name} (${formatUsd(payload.amountUsd)}${currencyNote})`
@@ -1715,6 +1725,49 @@ export default function LifeRpgDashboard() {
         }
       }
     }
+  }
+
+  // 5B. REORDENAMIENTO MANUAL DE PRIORIDAD DE DEUDAS (cero impacto en caja, patrimonio, XP o historial)
+  const commitDebtPriorityChange = async (
+    nextDebts: DebtRow[],
+    orderedActiveIds: string[],
+  ) => {
+    markSandboxDirty()
+    const previousDebts = data.debts
+    setData((prev) => ({
+      ...prev,
+      debts: nextDebts,
+    }))
+
+    if (canPersistToDb) {
+      setSyncing(true)
+      setSyncError(null)
+      try {
+        await persistDebtPriorityOrder(activeUserId, orderedActiveIds)
+      } catch (err) {
+        console.error('Error guardando prioridad de deudas:', err)
+        setData((prev) => ({ ...prev, debts: previousDebts }))
+        setSyncError('No se pudo guardar el orden de prioridad de deudas. Se restauró el orden anterior.')
+      } finally {
+        setSyncing(false)
+      }
+    }
+  }
+
+  const handleMoveDebtPriority = (debtId: string, delta: -1 | 1) => {
+    const result = moveActiveDebtByOffset(data.debts, debtId, delta)
+    if (!result.moved) return
+    void commitDebtPriorityChange(result.nextDebts, result.orderedActiveIds)
+  }
+
+  const handleDropDebtPriority = (targetDebtId: string) => {
+    const sourceId = draggingDebtId
+    setDraggingDebtId(null)
+    setDragOverDebtId(null)
+    if (!sourceId || sourceId === targetDebtId) return
+    const result = reorderActiveDebts(data.debts, sourceId, targetDebtId)
+    if (!result.moved) return
+    void commitDebtPriorityChange(result.nextDebts, result.orderedActiveIds)
   }
 
   // 6. EDICIÓN Y BAJA DE ACTIVOS
@@ -2150,7 +2203,8 @@ export default function LifeRpgDashboard() {
                     </span>
                   </div>
                   <p className="font-mono-num text-[11px] text-slate-400">
-                    Deudas personales, tarjetas y préstamos · Cada pago descuenta caja y reduce saldo
+                    Ordená manualmente por prioridad (#1 primero) arrastrando o con las flechas ·
+                    Cada pago descuenta caja y reduce saldo
                   </p>
                 </div>
               </div>
@@ -2181,18 +2235,55 @@ export default function LifeRpgDashboard() {
                 </button>
               </div>
             ) : (
-              <div className="space-y-3.5">
-                {orderedDebts.map((debt) => (
-                  <DebtCard
-                    key={debt.id}
-                    debt={debt}
-                    onPayDebt={(target) => setSelectedDebt(target)}
-                    onIncreaseDebt={(target) =>
-                      setQuickModal({ mode: 'debt-increase', targetDebt: target })
-                    }
-                    paymentEffect={paymentEffect}
-                  />
-                ))}
+              <div className="space-y-4">
+                {activeDebts.length > 0 && (
+                  <div data-testid="active-debts-list" className="space-y-3.5">
+                    {activeDebts.map((debt, index) => (
+                      <DebtCard
+                        key={debt.id}
+                        debt={debt}
+                        priorityIndex={index}
+                        totalActiveCount={activeDebts.length}
+                        isDragging={draggingDebtId === debt.id}
+                        isDragTarget={dragOverDebtId === debt.id && draggingDebtId !== debt.id}
+                        onMoveUp={(id) => handleMoveDebtPriority(id, -1)}
+                        onMoveDown={(id) => handleMoveDebtPriority(id, 1)}
+                        onDragStartDebt={(id) => setDraggingDebtId(id)}
+                        onDragOverDebt={(id) => setDragOverDebtId(id)}
+                        onDropDebt={handleDropDebtPriority}
+                        onDragEndDebt={() => {
+                          setDraggingDebtId(null)
+                          setDragOverDebtId(null)
+                        }}
+                        onPayDebt={(target) => setSelectedDebt(target)}
+                        onIncreaseDebt={(target) =>
+                          setQuickModal({ mode: 'debt-increase', targetDebt: target })
+                        }
+                        paymentEffect={paymentEffect}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {paidDebts.length > 0 && (
+                  <div data-testid="paid-debts-list" className="space-y-3 pt-1">
+                    <div className="flex items-center gap-2 font-mono-num text-[11px] uppercase tracking-wider text-slate-500">
+                      <span>Deudas canceladas ({paidDebts.length})</span>
+                      <span className="h-px flex-1 bg-white/[0.06]" />
+                    </div>
+                    {paidDebts.map((debt) => (
+                      <DebtCard
+                        key={debt.id}
+                        debt={debt}
+                        onPayDebt={(target) => setSelectedDebt(target)}
+                        onIncreaseDebt={(target) =>
+                          setQuickModal({ mode: 'debt-increase', targetDebt: target })
+                        }
+                        paymentEffect={paymentEffect}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>

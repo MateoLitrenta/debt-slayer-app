@@ -21,6 +21,8 @@ import {
   computeLifeMetrics,
   getBuenosAiresDateIso,
   getBuenosAiresYearMonth,
+  isDebtActive,
+  sortActiveDebtsByPriority,
 } from '@/lib/rpgLogic'
 
 function toNullableNumber(value: unknown): number | null {
@@ -60,7 +62,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       .from('debts')
       .select('*')
       .eq('user_id', userId)
-      .order('total_amount', { ascending: false }),
+      .order('created_at', { ascending: true }),
     client
       .from('assets')
       .select('*')
@@ -170,7 +172,10 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
         sportclub_sessions_week: null,
       }
 
-  const debts = (debtsRes.data ?? []) as DebtRow[]
+  const rawDebts = (debtsRes.data ?? []) as DebtRow[]
+  const sortedActiveDebts = sortActiveDebtsByPriority(rawDebts)
+  const paidDebts = rawDebts.filter((d) => !isDebtActive(d))
+  const debts = [...sortedActiveDebts, ...paidDebts]
   const assets = (assetsRes.data ?? []) as AssetRow[]
   const transactions = (recentTxRes.data ?? []) as TransactionRow[]
   const monthlyTransactions = (monthTxRes.data ?? transactions) as TransactionRow[]
@@ -883,6 +888,46 @@ export async function persistDebtCreationAtomic(
     }),
   ])
   return { atomic: false, duplicate: false, debtId: inserted?.id }
+}
+
+/**
+ * Persiste el orden manual de prioridad de deudas activas de forma atómica (sin duplicados ni huecos).
+ * Jamás modifica montos, saldos de caja, patrimonio ni transacciones.
+ */
+export async function persistDebtPriorityOrder(
+  userId: string,
+  orderedActiveIds: string[],
+): Promise<{ atomic: boolean }> {
+  const client = getAuthorizedProductionClient()
+  if (!client || orderedActiveIds.length === 0) return { atomic: false }
+
+  const { error } = await client.rpc('mvp_reorder_debts', {
+    p_user_id: userId,
+    p_debt_ids: orderedActiveIds,
+  })
+
+  if (!error) return { atomic: true }
+  if (!isMissingRpcError(error)) throw error
+
+  // Fallback si la migración 005 todavía no fue aplicada en la base remota
+  const updates = orderedActiveIds.map((debtId, idx) =>
+    client
+      .from('debts')
+      .update({ priority_order: idx + 1 })
+      .eq('id', debtId)
+      .eq('user_id', userId),
+  )
+  const results = await Promise.all(updates)
+  const firstErr = results.find((r) => r.error)?.error
+  if (firstErr) {
+    const code = (firstErr as { code?: string }).code ?? ''
+    if (code === '42703' || code === 'PGRST204') {
+      // Columna priority_order aún no creada en producción (propuesta 005 pendiente de autorización)
+      return { atomic: false }
+    }
+    throw firstErr
+  }
+  return { atomic: false }
 }
 
 export async function updatePhysicalStatsRow(

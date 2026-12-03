@@ -31,6 +31,8 @@ export interface DebtRow {
   debt_category?: DebtCategory
   currency?: CurrencyCode
   original_amount?: number
+  priority_order?: number | null
+  created_at?: string
 }
 
 export interface AssetRow {

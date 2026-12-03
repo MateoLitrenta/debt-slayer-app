@@ -140,8 +140,128 @@ export function calculatePaymentXp(amountUsd: number): number {
   return Math.max(25, Math.round(amountUsd * 0.6))
 }
 
-export function getDebtRemaining(debt: DebtRow): number {
+export function getDebtRemaining(debt: Pick<DebtRow, 'total_amount' | 'paid_amount'>): number {
   return Math.max(0, Number(debt.total_amount) - Number(debt.paid_amount))
+}
+
+export function isDebtActive(debt: Pick<DebtRow, 'total_amount' | 'paid_amount' | 'is_active'>): boolean {
+  return Boolean(debt.is_active) && getDebtRemaining(debt) > 0
+}
+
+/**
+ * Ordena las deudas activas estrictamente según la prioridad manual definida por el usuario
+ * (`priority_order` ascendente: #1 es la máxima prioridad). Jamás ordena automáticamente por monto.
+ */
+export function sortActiveDebtsByPriority(debts: DebtRow[]): DebtRow[] {
+  const indexed = debts
+    .map((debt, idx) => ({ debt, idx }))
+    .filter(({ debt }) => isDebtActive(debt))
+
+  indexed.sort((a, b) => {
+    const aHas =
+      typeof a.debt.priority_order === 'number' &&
+      Number.isFinite(a.debt.priority_order) &&
+      a.debt.priority_order > 0
+    const bHas =
+      typeof b.debt.priority_order === 'number' &&
+      Number.isFinite(b.debt.priority_order) &&
+      b.debt.priority_order > 0
+
+    if (aHas && bHas && a.debt.priority_order !== b.debt.priority_order) {
+      return Number(a.debt.priority_order) - Number(b.debt.priority_order)
+    }
+    if (aHas && !bHas) return -1
+    if (!aHas && bHas) return 1
+
+    const aCreated = a.debt.created_at ?? ''
+    const bCreated = b.debt.created_at ?? ''
+    if (aCreated && bCreated && aCreated !== bCreated) {
+      return aCreated.localeCompare(bCreated)
+    }
+
+    return a.idx - b.idx
+  })
+
+  return indexed.map(({ debt }) => debt)
+}
+
+/**
+ * Calcula la siguiente posición manual al final de las deudas activas para nuevas deudas.
+ */
+export function getNextDebtPriorityOrder(debts: DebtRow[]): number {
+  const active = sortActiveDebtsByPriority(debts)
+  const maxExisting = active.reduce((max, d) => {
+    const val =
+      typeof d.priority_order === 'number' && Number.isFinite(d.priority_order)
+        ? d.priority_order
+        : 0
+    return Math.max(max, val)
+  }, 0)
+  return Math.max(active.length, maxExisting) + 1
+}
+
+function applyNormalizedActiveOrder(debts: DebtRow[], orderedActive: DebtRow[]): DebtRow[] {
+  const paidDebts = debts.filter((d) => !isDebtActive(d))
+  const updatedActive = orderedActive.map((debt, index) => ({
+    ...debt,
+    priority_order: index + 1,
+  }))
+  return [...updatedActive, ...paidDebts]
+}
+
+/**
+ * Reordena manualmente una deuda activa hacia la posición de otra deuda activa.
+ * Asigna prioridades contiguas 1..N sin duplicados ni huecos y no altera montos ni saldos.
+ */
+export function reorderActiveDebts(
+  debts: DebtRow[],
+  sourceDebtId: string,
+  targetDebtId: string,
+): { nextDebts: DebtRow[]; orderedActiveIds: string[]; moved: boolean } {
+  const active = sortActiveDebtsByPriority(debts)
+  const fromIndex = active.findIndex((d) => d.id === sourceDebtId)
+  const toIndex = active.findIndex((d) => d.id === targetDebtId)
+
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) {
+    return {
+      nextDebts: debts,
+      orderedActiveIds: active.map((d) => d.id),
+      moved: false,
+    }
+  }
+
+  const nextActive = [...active]
+  const [movedItem] = nextActive.splice(fromIndex, 1)
+  nextActive.splice(toIndex, 0, movedItem)
+
+  return {
+    nextDebts: applyNormalizedActiveOrder(debts, nextActive),
+    orderedActiveIds: nextActive.map((d) => d.id),
+    moved: true,
+  }
+}
+
+/**
+ * Mueve una deuda activa una posición arriba (-1) o abajo (+1) de manera segura y accesible.
+ */
+export function moveActiveDebtByOffset(
+  debts: DebtRow[],
+  debtId: string,
+  delta: -1 | 1,
+): { nextDebts: DebtRow[]; orderedActiveIds: string[]; moved: boolean } {
+  const active = sortActiveDebtsByPriority(debts)
+  const fromIndex = active.findIndex((d) => d.id === debtId)
+  const toIndex = fromIndex + delta
+
+  if (fromIndex < 0 || toIndex < 0 || toIndex >= active.length) {
+    return {
+      nextDebts: debts,
+      orderedActiveIds: active.map((d) => d.id),
+      moved: false,
+    }
+  }
+
+  return reorderActiveDebts(debts, debtId, active[toIndex].id)
 }
 
 export function getDebtPriority(totalAmount: number): 'ALTA' | 'MEDIA' | 'BAJA' {
