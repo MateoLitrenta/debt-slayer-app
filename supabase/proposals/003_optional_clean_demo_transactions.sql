@@ -19,6 +19,69 @@
 
 BEGIN;
 
+-- 0) GUARDIAS TRANSACCIONALES ESTRICTAS:
+--    Aborta toda la transacción si existen registros nuevos o cualquier desvío respecto
+--    a los datos de demostración auditados (protege 100% contra pérdida de datos reales).
+DO $$
+DECLARE
+  v_demo_ids uuid[] := ARRAY[
+    '11ff9cfa-ce39-4408-832f-471e19bac1da'::uuid,
+    '84aed25e-ef69-4be6-a2ec-cce4161b61dd'::uuid,
+    '37fdd4f3-4a19-4e22-919b-66b06969d95f'::uuid,
+    '0c12f557-9363-4d3b-aca1-bdc3e956688e'::uuid,
+    'f0f5a088-9ee8-4647-b264-2c5c21ff0a76'::uuid,
+    'f28fa749-5eb7-4ff0-b6d5-0535c16c2411'::uuid,
+    '9ff13a5b-dc28-4ea4-b990-20a73fc1adb4'::uuid,
+    '626c935f-11f4-45c9-b1fc-4a72d5ef1166'::uuid,
+    '13a9c849-ddcd-44d1-a831-eef15b375c32'::uuid
+  ];
+  v_unexpected_tx int;
+  v_demo_tx_count int;
+  v_debts_count int;
+  v_assets_count int;
+  v_snaps_count int;
+  v_profile_match int;
+  v_phys_match int;
+BEGIN
+  SELECT count(*) INTO v_debts_count FROM public.debts;
+  SELECT count(*) INTO v_assets_count FROM public.assets;
+  SELECT count(*) INTO v_snaps_count FROM public.financial_snapshots;
+  IF v_debts_count <> 0 OR v_assets_count <> 0 OR v_snaps_count <> 0 THEN
+    RAISE EXCEPTION 'ABORTADO: existen registros inesperados (debts=%, assets=%, snapshots=%).',
+      v_debts_count, v_assets_count, v_snaps_count;
+  END IF;
+
+  SELECT count(*) INTO v_unexpected_tx FROM public.transactions WHERE NOT (id = ANY(v_demo_ids));
+  SELECT count(*) INTO v_demo_tx_count FROM public.transactions WHERE id = ANY(v_demo_ids);
+  IF v_unexpected_tx <> 0 OR v_demo_tx_count <> 9 THEN
+    RAISE EXCEPTION 'ABORTADO: transactions no coincide con los 9 registros demo auditados (inesperados=%, demo=%).',
+      v_unexpected_tx, v_demo_tx_count;
+  END IF;
+
+  SELECT count(*) INTO v_profile_match
+  FROM public.profiles
+  WHERE id = '11111111-1111-1111-1111-111111111111'::uuid
+    AND current_level = 1
+    AND current_xp = 250
+    AND net_worth = -6445
+    AND coalesce(bank_balance_usd, 0) = 0
+    AND coalesce(cash_balance_usd, 0) = 0;
+  IF v_profile_match <> 1 THEN
+    RAISE EXCEPTION 'ABORTADO: el perfil no coincide con el estado demo auditado.';
+  END IF;
+
+  SELECT count(*) INTO v_phys_match
+  FROM public.physical_stats
+  WHERE id = '81ab3265-c73c-4a45-a772-4714355ed0c5'::uuid
+    AND user_id = '11111111-1111-1111-1111-111111111111'::uuid
+    AND weight_kg = 82.4
+    AND target_weight_kg = 76
+    AND sportclub_sessions_week = 3;
+  IF v_phys_match <> 1 THEN
+    RAISE EXCEPTION 'ABORTADO: physical_stats no coincide con el estado demo auditado.';
+  END IF;
+END $$;
+
 -- 1) Permitir NULL para diferenciar "Sin registrar" vs "US$ 0"
 ALTER TABLE public.profiles
   ALTER COLUMN net_worth DROP NOT NULL,
