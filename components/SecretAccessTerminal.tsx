@@ -58,6 +58,13 @@ export default function SecretAccessTerminal({
   const [exiting, setExiting] = useState(false)
   const [recoverySending, setRecoverySending] = useState(false)
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null)
+  const [recoveryTokens, setRecoveryTokens] = useState<{
+    accessToken: string
+    refreshToken: string
+  } | null>(null)
+  const [newCode, setNewCode] = useState('')
+  const [confirmNewCode, setConfirmNewCode] = useState('')
+  const [recoverySaving, setRecoverySaving] = useState(false)
   const [focused, setFocused] = useState(true)
 
   const clearTimers = useCallback(() => {
@@ -78,9 +85,21 @@ export default function SecretAccessTerminal({
   }, [])
 
   useEffect(() => {
+    if (!previewMode && typeof window !== 'undefined' && window.location.hash) {
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+      const type = hashParams.get('type')
+      const accessToken = hashParams.get('access_token')
+      const refreshToken = hashParams.get('refresh_token')
+      if (type === 'recovery' && accessToken && refreshToken) {
+        setRecoveryTokens({ accessToken, refreshToken })
+        setRecoveryNotice('Enlace de recuperación verificado. Definí tu nueva clave privada.')
+        // Limpiar inmediatamente los tokens sensibles del historial del navegador
+        window.history.replaceState(null, '', window.location.pathname)
+      }
+    }
     focusInput()
     return () => clearTimers()
-  }, [focusInput, clearTimers])
+  }, [focusInput, clearTimers, previewMode])
 
   const triggerDenied = useCallback(
     (note: string | null = null, locked = false) => {
@@ -208,6 +227,47 @@ export default function SecretAccessTerminal({
       setRecoveryNotice('No se pudo contactar al servicio de recuperación en este momento.')
     } finally {
       setRecoverySending(false)
+    }
+  }
+
+  const handleCompleteRecovery = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!recoveryTokens || recoverySaving) return
+    if (newCode.length < 6) {
+      setRecoveryNotice('La nueva clave debe tener al menos 6 caracteres.')
+      return
+    }
+    if (newCode !== confirmNewCode) {
+      setRecoveryNotice('Las claves ingresadas no coinciden.')
+      return
+    }
+    setRecoverySaving(true)
+    setRecoveryNotice(null)
+    try {
+      const res = await fetch('/api/auth/recovery/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store',
+        body: JSON.stringify({
+          accessToken: recoveryTokens.accessToken,
+          refreshToken: recoveryTokens.refreshToken,
+          newCode,
+        }),
+      })
+      if (!res.ok) {
+        setRecoveryNotice('El enlace expiró o no corresponde a la cuenta propietaria.')
+        return
+      }
+      setRecoveryTokens(null)
+      setNewCode('')
+      setConfirmNewCode('')
+      setRecoveryNotice('Clave de acceso actualizada. Ingresá tu nueva clave para desbloquear.')
+      focusInput()
+    } catch {
+      setRecoveryNotice('Error de conexión al actualizar la clave.')
+    } finally {
+      setRecoverySaving(false)
     }
   }
 
@@ -469,8 +529,63 @@ export default function SecretAccessTerminal({
             </div>
           </div>
 
-          {/* Campo único libre y enmascarado — sin usuario, sin correo, sin pistas ni longitud */}
-          <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
+          {/* Formulario de restablecimiento (solo si se ingresó desde enlace de recuperación) o terminal estándar */}
+          {recoveryTokens ? (
+            <form
+              onSubmit={handleCompleteRecovery}
+              onClick={(e) => e.stopPropagation()}
+              autoComplete="off"
+              data-testid="terminal-recovery-form"
+              className="space-y-3.5"
+            >
+              <div>
+                <label className="font-mono-num mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.16em] text-[#00e5ff]">
+                  Nueva clave de acceso
+                </label>
+                <input
+                  type="password"
+                  value={newCode}
+                  onChange={(e) => setNewCode(e.target.value)}
+                  autoFocus
+                  autoComplete="new-password"
+                  className="font-mono-num w-full rounded-xl border border-[#00e5ff]/45 bg-[#04070d]/95 px-3.5 py-3 text-sm tracking-[0.16em] text-white outline-none focus:border-[#00ff9d]"
+                />
+              </div>
+              <div>
+                <label className="font-mono-num mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+                  Confirmar nueva clave
+                </label>
+                <input
+                  type="password"
+                  value={confirmNewCode}
+                  onChange={(e) => setConfirmNewCode(e.target.value)}
+                  autoComplete="new-password"
+                  className="font-mono-num w-full rounded-xl border border-white/15 bg-[#04070d]/95 px-3.5 py-3 text-sm tracking-[0.16em] text-white outline-none focus:border-[#00ff9d]"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecoveryTokens(null)
+                    setNewCode('')
+                    setConfirmNewCode('')
+                  }}
+                  className="font-mono-num cursor-pointer rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-[11px] text-slate-300 hover:bg-white/10"
+                >
+                  CANCELAR
+                </button>
+                <button
+                  type="submit"
+                  disabled={recoverySaving}
+                  className="font-mono-num cursor-pointer rounded-lg border border-[#00ff9d]/60 bg-[#00ff9d]/15 px-4 py-2 text-[11px] font-bold tracking-[0.14em] text-[#00ff9d] hover:bg-[#00ff9d]/25 disabled:opacity-45"
+                >
+                  {recoverySaving ? 'ACTUALIZANDO...' : 'ACTUALIZAR CLAVE'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
             <div
               className={`relative flex items-center gap-2.5 rounded-xl border bg-[#04070d]/95 px-3.5 py-3.5 transition-all duration-200 ${
                 isGranted
@@ -618,6 +733,7 @@ export default function SecretAccessTerminal({
               </AnimatePresence>
             </div>
           </form>
+          )}
 
           {/* Aviso de recuperación privada (sin pedir ni revelar correo) */}
           {recoveryNotice && (

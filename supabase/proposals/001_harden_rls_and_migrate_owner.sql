@@ -243,6 +243,15 @@ BEGIN
   END LOOP;
 END $$;
 
+-- 7B) Garantizar aislamiento absoluto de public.auth_rate_limits (solo service_role)
+DO $$
+BEGIN
+  IF to_regclass('public.auth_rate_limits') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON public.auth_rate_limits FROM PUBLIC, anon, authenticated';
+    EXECUTE 'ALTER TABLE public.auth_rate_limits ENABLE ROW LEVEL SECURITY';
+  END IF;
+END $$;
+
 -- 8) Índices recomendados sobre user_id para rendimiento óptimo de RLS
 CREATE INDEX IF NOT EXISTS idx_assets_user_id ON public.assets (user_id);
 CREATE INDEX IF NOT EXISTS idx_debts_user_id ON public.debts (user_id);

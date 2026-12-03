@@ -24,6 +24,8 @@ import {
   buildAuthCookieOptions,
   checkAuthRateLimit,
   extractClientIp,
+  getActiveRateLimitBackend,
+  hashRateLimitBucket,
   recordFailedAuthAttempt,
   resetAuthRateLimit,
 } from '../lib/serverAuth.ts'
@@ -56,6 +58,30 @@ test('V1.2 Bloque A: rate limiting, bloqueo temporal y cookies HttpOnly sin secr
   assert.equal(prodCookie.httpOnly, true)
   assert.equal(prodCookie.secure, true)
   assert.equal(prodCookie.sameSite, 'lax')
+
+  // Hash determinístico de IP (nunca almacena IP en texto plano) y selector de backend persistente
+  const h1 = hashRateLimitBucket('terminal', '203.0.113.42')
+  const h2 = hashRateLimitBucket('terminal', '203.0.113.42')
+  assert.equal(h1, h2)
+  assert.ok(!h1.includes('203.0.113.42'))
+  assert.ok(
+    ['upstash_redis', 'supabase_postgres', 'memory_fallback'].includes(getActiveRateLimitBackend()),
+  )
+
+  // Verificar existencia de recuperación completa y endurecimiento en lifeRpgService
+  const recoveryCompleteCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'app/api/auth/recovery/complete/route.ts'),
+    'utf8',
+  )
+  assert.ok(recoveryCompleteCode.includes('completeOwnerRecoveryServer'))
+
+  const serviceCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'lib/lifeRpgService.ts'),
+    'utf8',
+  )
+  assert.ok(serviceCode.includes('AuthSessionExpiredError'))
+  assert.ok(serviceCode.includes('refreshStrictSessionFromServer'))
+  assert.ok(serviceCode.includes('validateOwnerSession'))
 
   // Verificar ausencia de usuario/email/pistas/PIN en la terminal y persistSession: false en cliente estricto
   const terminalCode = fs.readFileSync(
@@ -383,12 +409,16 @@ test('V1.2 Bloque D: Trabajos actuales vacío al inicio, antes de Proyectos, est
   assert.ok(hasSimilarIncomeSource(jobs[0], freqSources))
   assert.equal(hasSimilarIncomeSource(jobs[1], freqSources), null)
 
-  // Propuesta SQL 005: cero políticas anónimas en user_jobs y ON DELETE SET NULL
+  // Propuesta SQL 005: cero políticas anónimas en user_jobs, rate limiter persistente y ON DELETE SET NULL
   const sql005 = fs.readFileSync(
     path.resolve(process.cwd(), 'supabase/proposals/005_v12_multicurrency_priority_jobs.sql'),
     'utf8',
   )
   assert.ok(sql005.includes('REVOKE ALL ON public.user_jobs FROM anon'))
+  assert.ok(sql005.includes('CREATE TABLE IF NOT EXISTS public.auth_rate_limits'))
+  assert.ok(sql005.includes('REVOKE ALL ON public.auth_rate_limits FROM PUBLIC, anon, authenticated'))
+  assert.ok(sql005.includes('ds_auth_rate_limit_check'))
+  assert.ok(sql005.includes('ds_auth_rate_limit_record_failure'))
   assert.ok(!sql005.includes('TO anon'))
   assert.ok(sql005.includes('ON DELETE SET NULL'))
   assert.ok(sql005.includes('SECURITY INVOKER'))

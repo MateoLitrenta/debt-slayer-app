@@ -793,4 +793,174 @@ GRANT EXECUTE ON FUNCTION public.mvp_record_expense_v2(uuid, text, uuid, text, n
 GRANT EXECUTE ON FUNCTION public.mvp_record_debt_payment_v2(uuid, uuid, text, text, numeric, numeric, integer, integer, numeric, date, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.mvp_record_asset_addition_v2(uuid, text, numeric, text, text, numeric, text, integer, integer, date, text, text) TO authenticated;
 
+-- ---------------------------------------------------------------------------
+-- 6. RATE LIMITER PERSISTENTE MULTI-INSTANCIA (COMPATIBLE CON VERCEL SERVERLESS)
+--    Tabla privada sin acceso ni políticas para anon/authenticated.
+--    Accesible únicamente desde el servidor vía service_role.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.auth_rate_limits (
+  bucket_key text PRIMARY KEY,
+  scope text NOT NULL,
+  failed_attempts integer NOT NULL DEFAULT 0,
+  window_started_at timestamptz NOT NULL DEFAULT now(),
+  locked_until timestamptz NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_updated_at
+  ON public.auth_rate_limits (updated_at);
+
+REVOKE ALL ON public.auth_rate_limits FROM PUBLIC, anon, authenticated;
+ALTER TABLE public.auth_rate_limits ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION public.ds_auth_rate_limit_check(
+  p_bucket_key text,
+  p_max_attempts integer,
+  p_window_seconds integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_row public.auth_rate_limits%ROWTYPE;
+  v_now timestamptz := now();
+  v_retry integer;
+BEGIN
+  SELECT * INTO v_row
+  FROM public.auth_rate_limits
+  WHERE bucket_key = p_bucket_key;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object(
+      'allowed', true,
+      'retry_after_seconds', 0,
+      'remaining_attempts', p_max_attempts
+    );
+  END IF;
+
+  IF v_row.locked_until IS NOT NULL AND v_row.locked_until > v_now THEN
+    v_retry := greatest(1, ceil(extract(epoch FROM (v_row.locked_until - v_now)))::integer);
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'retry_after_seconds', v_retry,
+      'remaining_attempts', 0
+    );
+  END IF;
+
+  IF v_now - v_row.window_started_at > make_interval(secs => p_window_seconds) THEN
+    DELETE FROM public.auth_rate_limits WHERE bucket_key = p_bucket_key;
+    RETURN jsonb_build_object(
+      'allowed', true,
+      'retry_after_seconds', 0,
+      'remaining_attempts', p_max_attempts
+    );
+  END IF;
+
+  RETURN jsonb_build_object(
+    'allowed', v_row.failed_attempts < p_max_attempts,
+    'retry_after_seconds', 0,
+    'remaining_attempts', greatest(0, p_max_attempts - v_row.failed_attempts)
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ds_auth_rate_limit_record_failure(
+  p_bucket_key text,
+  p_scope text,
+  p_max_attempts integer,
+  p_window_seconds integer,
+  p_lockout_seconds integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_row public.auth_rate_limits%ROWTYPE;
+  v_now timestamptz := now();
+  v_attempts integer;
+  v_locked_until timestamptz;
+  v_retry integer := 0;
+BEGIN
+  -- Limpieza oportunista de entradas viejas (> 24 horas)
+  DELETE FROM public.auth_rate_limits
+  WHERE updated_at < v_now - interval '24 hours'
+    AND (locked_until IS NULL OR locked_until < v_now);
+
+  SELECT * INTO v_row
+  FROM public.auth_rate_limits
+  WHERE bucket_key = p_bucket_key
+  FOR UPDATE;
+
+  IF NOT FOUND OR (v_now - v_row.window_started_at > make_interval(secs => p_window_seconds) AND (v_row.locked_until IS NULL OR v_row.locked_until <= v_now)) THEN
+    v_attempts := 1;
+    v_locked_until := CASE
+      WHEN v_attempts >= p_max_attempts THEN v_now + make_interval(secs => p_lockout_seconds)
+      ELSE NULL
+    END;
+
+    INSERT INTO public.auth_rate_limits (bucket_key, scope, failed_attempts, window_started_at, locked_until, updated_at)
+    VALUES (p_bucket_key, p_scope, v_attempts, v_now, v_locked_until, v_now)
+    ON CONFLICT (bucket_key) DO UPDATE SET
+      scope = EXCLUDED.scope,
+      failed_attempts = EXCLUDED.failed_attempts,
+      window_started_at = EXCLUDED.window_started_at,
+      locked_until = EXCLUDED.locked_until,
+      updated_at = EXCLUDED.updated_at;
+  ELSE
+    v_attempts := v_row.failed_attempts + 1;
+    v_locked_until := CASE
+      WHEN v_attempts >= p_max_attempts THEN greatest(coalesce(v_row.locked_until, v_now), v_now + make_interval(secs => p_lockout_seconds))
+      ELSE v_row.locked_until
+    END;
+
+    UPDATE public.auth_rate_limits
+    SET
+      failed_attempts = v_attempts,
+      locked_until = v_locked_until,
+      updated_at = v_now
+    WHERE bucket_key = p_bucket_key;
+  END IF;
+
+  IF v_locked_until IS NOT NULL AND v_locked_until > v_now THEN
+    v_retry := greatest(1, ceil(extract(epoch FROM (v_locked_until - v_now)))::integer);
+  END IF;
+
+  RETURN jsonb_build_object(
+    'allowed', (v_locked_until IS NULL OR v_locked_until <= v_now),
+    'retry_after_seconds', v_retry,
+    'remaining_attempts', greatest(0, p_max_attempts - v_attempts)
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ds_auth_rate_limit_reset(
+  p_bucket_key text
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  DELETE FROM public.auth_rate_limits WHERE bucket_key = p_bucket_key;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.ds_auth_rate_limit_check(text, integer, integer) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ds_auth_rate_limit_record_failure(text, text, integer, integer, integer) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.ds_auth_rate_limit_reset(text) FROM PUBLIC, anon, authenticated;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    GRANT EXECUTE ON FUNCTION public.ds_auth_rate_limit_check(text, integer, integer) TO service_role;
+    GRANT EXECUTE ON FUNCTION public.ds_auth_rate_limit_record_failure(text, text, integer, integer, integer) TO service_role;
+    GRANT EXECUTE ON FUNCTION public.ds_auth_rate_limit_reset(text) TO service_role;
+  END IF;
+END $$;
+
 COMMIT;

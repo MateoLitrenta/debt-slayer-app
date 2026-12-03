@@ -124,10 +124,14 @@
    - `components/JobsPanel.tsx` ubicado **antes de Proyectos**, vacío al inicio (cero presets), con resumen de trabajos activos, ingreso mensual estimado separado en ARS y USD, próximos cobros, CRUD completo, confirmación para eliminar preservando historial (`ON DELETE SET NULL`), cobro real vinculado por `job_id` y aviso anti-duplicado.
    - Propuesta SQL [005_v12_multicurrency_priority_jobs.sql](../supabase/proposals/005_v12_multicurrency_priority_jobs.sql) (sin políticas `anon` en `user_jobs`) y guía [MIGRACION_Y_CONCILIACION_V12.md](./MIGRACION_Y_CONCILIACION_V12.md).
 
-### Validaciones reales ejecutadas en V1.2
+### Validaciones reales ejecutadas en V1.2 (incluye endurecimiento de seguridad pre-publicación)
 - `npx tsc --noEmit`: 0 errores.
 - `npm run lint`: 0 errores, 0 advertencias.
 - `npm test`: **26/26 pruebas aprobadas** (incluyendo `tests/v12-features.test.ts`).
-- `npm run build`: exitoso, 0 secretos/variables de servidor en `.next/static/`.
-- **PostgreSQL aislado (`PGlite`)**: réplica fiel de los datos reales de producción (`7` deudas, `2` proyectos, `8` transacciones, `1` snapshot) migrada con `005` + `001` verificando preservación total, RLS estricta en 11 tablas (`anon` y cuentas ajenas bloqueadas al 100%), RPCs v2 multimoneda atómicas, idempotencia y preservación histórica al borrar trabajos.
+- `npm run build`: exitoso (`/` + 5 rutas dinámicas `/api/auth/*` incluyendo `/api/auth/recovery/complete` + Middleware), 0 secretos/variables de servidor en `.next/static/`.
+- **Pruebas reales de autenticación y persistencia en entorno aislado (`PGlite` + Next.js producción + Supabase Auth/PostgREST aislado sobre el respaldo real `2026-12-03T04:23:26Z`)**:
+  - Preservación íntegra de los datos reales de producción (`7` deudas, `1` activo, `2` proyectos, `11` transacciones, `1` snapshot, CHICHA `400 XP`).
+  - Rate limiter persistente multi-instancia en `public.auth_rate_limits` (IPs hasheadas SHA-256, bloqueo HTTP `429` al 5º intento entre instancias, tabla/RPCs inaccesibles para `anon` y `authenticated`).
+  - Login real con código que contiene espacios, cookies `HttpOnly; SameSite=Lax`, ejecución de operaciones financieras reales portando JWT del propietario (`Authorization: Bearer <owner_jwt>`) bajo RLS estricta de 11 tablas (`anon` bloqueado y cuenta ajena con `0` filas).
+  - Renovación/rotación automática de JWT expirado vía `GET /api/auth/session`, cierre de sesión global con revocación real (`401` posterior) y recuperación completa (`POST /api/auth/recovery` + `POST /api/auth/recovery/complete` bloqueando cuentas ajenas).
 - **Chrome headless E2E**: terminal (idle/denegado/concedido + video `.mp4`), liquidez ARS/USD independiente + invarianza ante cotización, trabajos antes de proyectos, prioridad manual de deudas, persistencia tras recarga, responsive (`320`, `390`, `768`, `1280`, `1440` px sin desborde), `prefers-reduced-motion: reduce`, `0` errores de consola y `0` llamadas a Supabase en Preview.

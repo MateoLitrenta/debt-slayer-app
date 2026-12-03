@@ -44,6 +44,7 @@ export async function GET() {
       userId: verified.userId,
       accessToken: verified.accessToken,
       refreshToken: verified.refreshToken,
+      expiresAt: verified.expiresAt,
     },
     { status: 200, headers: NO_STORE_HEADERS },
   )

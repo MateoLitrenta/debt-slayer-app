@@ -125,10 +125,16 @@ En Debt Slayer V1.2 la pantalla de acceso tradicional fue reemplazada por una **
   - Al validarse la identidad y confirmar `app_metadata.debt_slayer_owner === true`, el servidor emite cookies `ds_auth_access` y `ds_auth_refresh` con atributos `HttpOnly; SameSite=Lax; Secure` (en producción HTTPS).
   - En modo estricto (`NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`), el cliente Supabase del navegador funciona con `persistSession: false` (solo memoria). Manipular `localStorage` no otorga acceso ni permite falsificar la sesión.
   - `GET /api/auth/session` verifica y rota los tokens desde las cookies `HttpOnly` del servidor; `POST /api/auth/logout` revoca la sesión y elimina las cookies.
-- **Protección contra fuerza bruta**:
-  - `lib/serverAuth.ts` limita los intentos fallidos por IP (máximo 5 fallos en ventana de 15 minutos → bloqueo temporal HTTP `429` con cabecera `Retry-After`) y aplica piso mínimo de latencia ante rechazos.
-- **Recuperación segura sin exponer identidad**:
-  - `POST /api/auth/recovery` (con límite propio de 2 solicitudes cada 15 minutos) dispara el enlace de restablecimiento de Supabase Auth únicamente hacia `DEBT_SLAYER_OWNER_EMAIL` del lado servidor, sin pedir ni revelar jamás el correo en la UI.
+- **Protección contra fuerza bruta persistente multi-instancia (Vercel Serverless)**:
+  - `lib/serverAuth.ts` implementa un rate limiter persistente compatible con múltiples instancias serverless en Vercel:
+    1. **Opción recomendada (sin servicios extra)**: tabla privada `public.auth_rate_limits` (creada en `005`, revocada a `PUBLIC`, `anon` y `authenticated`, con RLS habilitada sin políticas públicas) + RPCs atómicas `ds_auth_rate_limit_*` invocadas exclusivamente desde el servidor vía `SUPABASE_SERVICE_ROLE_KEY`.
+    2. **Opción alternativa**: Upstash Redis REST (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`).
+  - Hashea cada IP con SHA-256 (jamás guarda IPs en texto plano), aplica doble cuota (5 fallos/15 min por IP + 25 fallos/15 min global → HTTP `429` con `Retry-After`) y piso mínimo de latencia ante rechazos.
+- **Uso efectivo de la sesión autenticada en TODAS las operaciones financieras**:
+  - `lib/lifeRpgService.ts` (`getAuthorizedProductionClient()`) exige un JWT vigente del propietario (`auth.uid()` + `app_metadata.debt_slayer_owner === true`) en cada lectura, escritura y RPC cuando `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`. Si el JWT está por vencer, lo renueva automáticamente vía `GET /api/auth/session` (cookie `HttpOnly`); si la sesión fue revocada, lanza `AuthSessionExpiredError`, limpia la memoria y vuelve a bloquear en la terminal (jamás cae en `anon`).
+- **Recuperación segura end-to-end sin exponer identidad**:
+  - `POST /api/auth/recovery` (con límite persistente de 2 solicitudes cada 15 min) dispara el enlace de restablecimiento únicamente hacia `DEBT_SLAYER_OWNER_EMAIL` del lado servidor.
+  - `POST /api/auth/recovery/complete` valida en servidor que el token de recuperación pertenezca exclusivamente a la cuenta con `app_metadata.debt_slayer_owner === true`, actualiza la clave conservando espacios y revoca las sesiones anteriores.
 - **Cobertura RLS total en `001_harden_rls_and_migrate_owner.sql`**:
   - Actualizada para preservar `bank_balance_usd`, `cash_balance_usd`, `bank_balance_ars`, `cash_balance_ars` y `usd_ars_rate` en `profiles`, migrar y proteger las **11 tablas** (`profiles`, `assets`, `debts`, `physical_stats`, `transactions`, `financial_snapshots`, `income_sources`, `user_projects`, `expense_templates`, `custom_habits`, `user_jobs`) y revocar `EXECUTE` de `anon`/`PUBLIC` en todas las RPCs `mvp_*`.
 
@@ -142,6 +148,7 @@ En Debt Slayer V1.2 la pantalla de acceso tradicional fue reemplazada por una **
 3. En **Supabase SQL Editor**, luego de respaldar la base y aplicar `005`, editar `v_owner_id` en `supabase/proposals/001_harden_rls_and_migrate_owner.sql` con `<OWNER_AUTH_UID>` y ejecutarla.
 4. En **Vercel → Settings → Environment Variables** (solo en entorno **Production**):
    - Agregar `DEBT_SLAYER_OWNER_EMAIL` (sin prefijo `NEXT_PUBLIC_`, marcada como **Sensitive**) con tu correo privado de Supabase Auth.
+   - Agregar `SUPABASE_SERVICE_ROLE_KEY` (sin prefijo `NEXT_PUBLIC_`, marcada como **Sensitive**) desde Supabase → Settings → API para habilitar el rate limiter persistente multi-instancia en `public.auth_rate_limits` (o alternativamente `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`).
    - Cambiar `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH` a `true`.
 5. Redesplegar Producción en Vercel. A partir de ese instante:
    - La app abre directamente en la terminal de acceso restringido.

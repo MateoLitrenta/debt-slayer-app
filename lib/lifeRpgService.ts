@@ -1,4 +1,12 @@
-import { getSupabaseClient, isIsolatedPreviewMode } from '@/utils/supabase/client'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { isStrictSupabaseAuthEnabled, validateOwnerSession } from '@/lib/authGuard'
+import {
+  getSupabaseClient,
+  hydrateBrowserSupabaseSession,
+  isIsolatedPreviewMode,
+} from '@/utils/supabase/client'
+
+export { hydrateBrowserSupabaseSession }
 import type {
   AssetRow,
   CurrencyCode,
@@ -34,13 +42,109 @@ function toNullableNumber(value: unknown): number | null {
   return Number.isFinite(num) ? num : null
 }
 
-function getAuthorizedProductionClient() {
+export class AuthSessionExpiredError extends Error {
+  readonly code = 'AUTH_SESSION_EXPIRED'
+
+  constructor(message = 'Sesión privada expirada o no autorizada. Volvé a autenticarte en la terminal.') {
+    super(message)
+    this.name = 'AuthSessionExpiredError'
+  }
+}
+
+export function isAuthSessionExpiredError(err: unknown): boolean {
+  if (err instanceof AuthSessionExpiredError) return true
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    return (err as { code?: unknown }).code === 'AUTH_SESSION_EXPIRED'
+  }
+  return false
+}
+
+const SESSION_REFRESH_BUFFER_SECONDS = 120
+let inFlightSessionRefresh: Promise<string | null> | null = null
+
+async function refreshStrictSessionFromServer(client: SupabaseClient): Promise<string | null> {
+  if (typeof fetch !== 'function') return null
+  if (inFlightSessionRefresh) return inFlightSessionRefresh
+
+  inFlightSessionRefresh = (async () => {
+    try {
+      const res = await fetch('/api/auth/session', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+      if (!res.ok) return null
+      const json = (await res.json().catch(() => ({}))) as {
+        authenticated?: boolean
+        userId?: string
+        accessToken?: string
+        refreshToken?: string
+      }
+      if (!json.authenticated || !json.accessToken || !json.refreshToken) {
+        return null
+      }
+      const { data, error } = await client.auth.setSession({
+        access_token: json.accessToken,
+        refresh_token: json.refreshToken,
+      })
+      if (error || !data.user) return null
+      const check = validateOwnerSession(data.user, { isSandbox: false })
+      return check.authorized ? check.userId : null
+    } catch {
+      return null
+    } finally {
+      inFlightSessionRefresh = null
+    }
+  })()
+
+  return inFlightSessionRefresh
+}
+
+/**
+ * Devuelve un cliente Supabase autorizado para producción.
+ * - En Preview/Sandbox devuelve `null` (bloqueo total de escrituras/lecturas a producción).
+ * - Cuando `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`, garantiza que TODA operación financiera
+ *   ejecute con un JWT vigente del propietario autenticado (`auth.uid()` + `debt_slayer_owner`),
+ *   renovándolo automáticamente vía `/api/auth/session` (cookie HttpOnly) si está por vencer,
+ *   o lanzando `AuthSessionExpiredError` si la sesión fue revocada. Jamás cae en `anon`.
+ */
+export async function getAuthorizedProductionClient(): Promise<SupabaseClient | null> {
   if (isIsolatedPreviewMode()) return null
-  return getSupabaseClient()
+  const supabaseClient = getSupabaseClient()
+  if (!supabaseClient) return null
+
+  if (!isStrictSupabaseAuthEnabled()) {
+    return supabaseClient
+  }
+
+  const {
+    data: { session },
+  } = await supabaseClient.auth.getSession()
+
+  const nowSeconds = Math.floor(Date.now() / 1000)
+  const expiresAt = session?.expires_at ?? 0
+  const hasFreshToken =
+    Boolean(session?.access_token) &&
+    (expiresAt === 0 || expiresAt - nowSeconds > SESSION_REFRESH_BUFFER_SECONDS)
+
+  if (hasFreshToken && session?.user) {
+    const check = validateOwnerSession(session.user, { isSandbox: false })
+    if (check.authorized) {
+      return supabaseClient
+    }
+  }
+
+  const refreshedOwnerId = await refreshStrictSessionFromServer(supabaseClient)
+  if (refreshedOwnerId) {
+    return supabaseClient
+  }
+
+  await supabaseClient.auth.signOut().catch(() => {})
+  throw new AuthSessionExpiredError()
 }
 
 export async function fetchSupabaseDashboard(userId: string): Promise<DashboardSnapshot> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) throw new Error('Supabase no configurado o modo Preview aislado')
 
   // Inicio del mes calendario actual en horario de Buenos Aires (UTC-3) para flujo mensual SIN límite de 80 filas
@@ -257,7 +361,7 @@ export async function syncProfileProgress(
     >
   >,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('profiles').update(patch).eq('id', userId)
   if (error) {
@@ -281,7 +385,7 @@ export async function upsertDailyFinancialSnapshot(
     netWorthUsd: number
   },
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const snapshotDate = getBuenosAiresDateIso(new Date())
   const { error } = await client.from('financial_snapshots').upsert(
@@ -312,7 +416,7 @@ export async function insertTransactionRow(
     payment_source?: string
   },
 ): Promise<TransactionRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const fullRow = {
     user_id: userId,
@@ -345,7 +449,7 @@ export async function updateDebtRow(
   debtId: string,
   patch: Partial<Pick<DebtRow, 'paid_amount' | 'total_amount' | 'is_active'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('debts').update(patch).eq('id', debtId)
   if (error) throw error
@@ -361,7 +465,7 @@ export async function insertDebtRow(
     original_amount?: number
   },
 ): Promise<DebtRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('debts')
@@ -405,7 +509,7 @@ export async function insertAssetRow(
     original_amount?: number
   },
 ): Promise<AssetRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('assets')
@@ -437,7 +541,7 @@ export async function insertAssetRow(
 }
 
 export async function updateAssetRow(assetId: string, valueAmount: number) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client
     .from('assets')
@@ -447,7 +551,7 @@ export async function updateAssetRow(assetId: string, valueAmount: number) {
 }
 
 export async function deleteAssetRow(assetId: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('assets').delete().eq('id', assetId)
   if (error) throw error
@@ -485,7 +589,7 @@ export async function persistInitialBalancesAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
@@ -580,7 +684,7 @@ export async function persistIncomeAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
@@ -689,7 +793,7 @@ export async function persistExpenseAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
@@ -790,7 +894,7 @@ export async function persistDebtPaymentAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
@@ -892,7 +996,7 @@ export async function persistAssetAdditionAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean; assetId?: string }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
@@ -994,7 +1098,7 @@ export async function persistDebtCreationAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean; debtId?: string }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
@@ -1054,7 +1158,7 @@ export async function persistDebtPriorityOrder(
   userId: string,
   orderedActiveIds: string[],
 ): Promise<{ atomic: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client || orderedActiveIds.length === 0) return { atomic: false }
 
   const { error } = await client.rpc('mvp_reorder_debts', {
@@ -1091,7 +1195,7 @@ export async function updatePhysicalStatsRow(
   patch: Partial<Pick<PhysicalStatsRow, 'weight_kg' | 'target_weight_kg' | 'sportclub_sessions_week'>>,
   userId?: string,
 ): Promise<string | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return physicalId || null
 
   if (physicalId) {
@@ -1129,7 +1233,7 @@ export async function insertIncomeSourceRow(
     notes?: string | null
   },
 ): Promise<IncomeSourceRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('income_sources')
@@ -1144,14 +1248,14 @@ export async function updateIncomeSourceRow(
   id: string,
   patch: Partial<Pick<IncomeSourceRow, 'name' | 'amount' | 'currency' | 'frequency' | 'notes'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('income_sources').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteIncomeSourceRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('income_sources').delete().eq('id', id)
   if (error) throw error
@@ -1161,7 +1265,7 @@ export async function insertUserProjectRow(
   userId: string,
   payload: { name: string; description?: string | null },
 ): Promise<UserProjectRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('user_projects')
@@ -1176,14 +1280,14 @@ export async function updateUserProjectRow(
   id: string,
   patch: Partial<Pick<UserProjectRow, 'name' | 'description' | 'status'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('user_projects').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteUserProjectRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('user_projects').delete().eq('id', id)
   if (error) throw error
@@ -1201,7 +1305,7 @@ export async function insertExpenseTemplateRow(
     category?: string | null
   },
 ): Promise<ExpenseTemplateRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('expense_templates')
@@ -1218,14 +1322,14 @@ export async function updateExpenseTemplateRow(
     Pick<ExpenseTemplateRow, 'name' | 'amount' | 'currency' | 'frequency' | 'due_day' | 'category'>
   >,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('expense_templates').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteExpenseTemplateRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('expense_templates').delete().eq('id', id)
   if (error) throw error
@@ -1235,7 +1339,7 @@ export async function insertCustomHabitRow(
   userId: string,
   payload: { name: string; counts_as_workout: boolean; xp_reward: number },
 ): Promise<CustomHabitRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('custom_habits')
@@ -1250,14 +1354,14 @@ export async function updateCustomHabitRow(
   id: string,
   patch: Partial<Pick<CustomHabitRow, 'name' | 'counts_as_workout' | 'xp_reward'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('custom_habits').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteCustomHabitRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('custom_habits').delete().eq('id', id)
   if (error) throw error
@@ -1278,7 +1382,7 @@ export async function insertUserJobRow(
     status?: JobStatus
   },
 ): Promise<UserJobRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('user_jobs')
@@ -1319,14 +1423,14 @@ export async function updateUserJobRow(
     >
   >,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('user_jobs').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteUserJobRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('user_jobs').delete().eq('id', id)
   if (error) throw error

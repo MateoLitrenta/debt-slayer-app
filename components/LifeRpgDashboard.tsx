@@ -47,12 +47,14 @@ import {
   deleteUserJobRow,
   deleteUserProjectRow,
   fetchSupabaseDashboard,
+  hydrateBrowserSupabaseSession,
   insertCustomHabitRow,
   insertExpenseTemplateRow,
   insertIncomeSourceRow,
   insertTransactionRow,
   insertUserJobRow,
   insertUserProjectRow,
+  isAuthSessionExpiredError,
   persistAssetAdditionAtomic,
   persistDebtCreationAtomic,
   persistDebtPaymentAtomic,
@@ -274,6 +276,17 @@ export default function LifeRpgDashboard() {
         let targetUserId = LEGACY_FALLBACK_USER_ID
 
         if (strictAuthEnabled) {
+          if (
+            typeof window !== 'undefined' &&
+            window.location.hash.includes('type=recovery')
+          ) {
+            if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason('unauthenticated')
+            }
+            return
+          }
           if (!client) {
             if (active) {
               setAuthenticatedOwnerId(null)
@@ -478,21 +491,78 @@ export default function LifeRpgDashboard() {
   })
 
   const handleTerminalAccessGranted = useCallback(async (tokens?: TerminalSessionTokens) => {
-    const client = getSupabaseClient()
-    if (client && tokens?.accessToken && tokens?.refreshToken) {
-      await client.auth
-        .setSession({
-          access_token: tokens.accessToken,
-          refresh_token: tokens.refreshToken,
-        })
-        .catch(() => {})
-    }
-    if (tokens?.userId) {
-      setAuthenticatedOwnerId(tokens.userId)
+    if (tokens?.accessToken && tokens?.refreshToken) {
+      const hydrated = await hydrateBrowserSupabaseSession({
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+      })
+      if (!hydrated.authorized || !hydrated.userId) {
+        setAuthenticatedOwnerId(null)
+        setDbConnected(false)
+        setAuthBlockReason('unauthenticated')
+        return
+      }
+      setAuthenticatedOwnerId(hydrated.userId)
       setAuthBlockReason(null)
+      setAuthRefreshNonce((n) => n + 1)
+      return
     }
     setAuthRefreshNonce((n) => n + 1)
   }, [])
+
+  // Mantener vigente el JWT en memoria y bloquear inmediatamente si la sesión fue revocada
+  useEffect(() => {
+    if (!strictAuthEnabled || isSandbox || !authenticatedOwnerId) return
+    let active = true
+
+    const revalidateSession = async () => {
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+        if (!active) return
+        if (!res.ok) {
+          setData(createEmptyDashboardSnapshot())
+          setAuthenticatedOwnerId(null)
+          setDbConnected(false)
+          setAuthBlockReason('unauthenticated')
+          return
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          authenticated?: boolean
+          accessToken?: string
+          refreshToken?: string
+        }
+        if (json.authenticated && json.accessToken && json.refreshToken) {
+          await hydrateBrowserSupabaseSession({
+            accessToken: json.accessToken,
+            refreshToken: json.refreshToken,
+          })
+        }
+      } catch {
+        // Error transitorio de red: la próxima operación validará nuevamente antes de escribir
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void revalidateSession()
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      void revalidateSession()
+    }, 10 * 60 * 1000)
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [strictAuthEnabled, isSandbox, authenticatedOwnerId])
 
   const handleSignOut = async () => {
     try {
@@ -516,6 +586,13 @@ export default function LifeRpgDashboard() {
 
   const recoverSnapshotOnSyncError = async (contextLabel: string, err: unknown) => {
     console.error(`Error sincronizando ${contextLabel}:`, err)
+    if (isAuthSessionExpiredError(err)) {
+      setData(createEmptyDashboardSnapshot())
+      setAuthenticatedOwnerId(null)
+      setDbConnected(false)
+      setAuthBlockReason('unauthenticated')
+      return
+    }
     setSyncError(
       `No se pudo guardar "${contextLabel}" en Supabase. Se recargó el estado consistente desde la base de datos.`,
     )

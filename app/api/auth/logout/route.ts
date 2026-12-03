@@ -19,14 +19,18 @@ export async function POST() {
   const accessToken = cookieStore.get(ACCESS_COOKIE_NAME)?.value
   const refreshToken = cookieStore.get(REFRESH_COOKIE_NAME)?.value
 
-  if (accessToken && refreshToken) {
+  if (accessToken || refreshToken) {
     const client = createEphemeralServerSupabaseClient()
     if (client) {
       try {
-        await client.auth.setSession({
-          access_token: accessToken,
-          refresh_token: refreshToken,
-        })
+        if (accessToken && refreshToken) {
+          await client.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          })
+        } else if (refreshToken) {
+          await client.auth.refreshSession({ refresh_token: refreshToken })
+        }
         await client.auth.signOut({ scope: 'global' })
       } catch {
         // Aunque falle la revocación remota, siempre se limpian las cookies HttpOnly locales.

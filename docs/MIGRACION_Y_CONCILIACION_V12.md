@@ -4,25 +4,26 @@ Documento operativo para aplicar las mejoras de **Debt Slayer V1.2** preservando
 
 ---
 
-## 1. Auditoría de producción realizada (solo lectura — `2026-12-03`)
+## 1. Auditoría de producción realizada (solo lectura — respaldo `2026-12-03T04:23:26Z`)
 
-Durante la auditoría previa a V1.2 se detectó que **el propietario ya comenzó a cargar datos financieros reales** luego de publicar Clean Start 1.1:
+Respaldo completo y recuperable exportado fuera del repositorio (`backup_vgrlkblhxpzhsgscquuo_pre_v12.json`) cubriendo las 10 tablas actuales de `vgrlkblhxpzhsgscquuo`:
 
 | Tabla | Cantidad de filas | Detalle auditado |
 | --- | :---: | --- |
-| `profiles` | 1 | `CHICHA`, Nivel 1, 0 XP, `bank_balance_usd = 0`, `cash_balance_usd = 0`, `usd_ars_rate = NULL`, `net_worth = -21982.43` |
-| `debts` | 7 | 5 deudas en `USD` y 2 deudas registradas originalmente en `ARS` (convertidas en USD en `total_amount` a ~1.600 ARS/USD) |
+| `profiles` | 1 | `CHICHA`, Nivel 1, **400 XP**, `bank_balance_usd = 0`, `cash_balance_usd = 0`, `usd_ars_rate = NULL`, `net_worth = -19982.43` |
+| `debts` | 7 | 5 deudas en `USD` y 2 deudas registradas originalmente en `ARS` (total consolidado `US\$ 21.982,43`) |
+| `assets` | 1 | 1 activo cargado por el propietario (`US\$ 2.000`) |
 | `user_projects` | 2 | 2 proyectos activos cargados manualmente por el propietario |
-| `transactions` | 8 | 7 movimientos `debt_initial` + 1 movimiento `initial_balance` (`Banco US\$ 0 · Efectivo US\$ 0`) |
-| `financial_snapshots` | 1 | Snapshot del `2026-12-03` (`liquidity_usd = 0`, `debts_usd = 21982.43`, `net_worth_usd = -21982.43`) |
-| `assets` / `income_sources` / `expense_templates` / `custom_habits` | 0 | Vacías |
+| `transactions` | 11 | 7 `debt_initial`, 1 `initial_balance` (`Banco US\$ 0 · Efectivo US\$ 0`), 2 `asset_added` y 1 `asset_removed` |
+| `financial_snapshots` | 1 | Snapshot del `2026-12-03` (`liquidity_usd = 0`, `assets_usd = 2000`, `debts_usd = 21982.43`, `net_worth_usd = -19982.43`) |
+| `income_sources` / `expense_templates` / `custom_habits` | 0 | Vacías |
 | `physical_stats` | 1 | Todos los campos en `NULL` |
 
-### Conclusión sobre los saldos de liquidez existentes
+### Conclusión sobre los saldos de liquidez existentes (sin interpretación automática)
 
-- El único movimiento de saldo inicial registrado en producción fue `initial_balance` por `US\$ 0` (`Banco US\$ 0 · Efectivo US\$ 0`), sin conversión de pesos a dólares.
-- Por lo tanto, `bank_balance_usd = 0` y `cash_balance_usd = 0` son saldos legítimos en USD, mientras que `bank_balance_ars` y `cash_balance_ars` nunca fueron cargados aún (`NULL`).
-- La propuesta SQL `005_v12_multicurrency_priority_jobs.sql` agrega `bank_balance_ars DEFAULT NULL` y `cash_balance_ars DEFAULT NULL` **sin modificar ni convertir** `bank_balance_usd` ni `cash_balance_usd`.
+- El único movimiento de saldo inicial registrado en producción fue `initial_balance` por `US\$ 0` (`Banco US\$ 0 · Efectivo US\$ 0`), por lo que no hubo conversión previa de pesos en `profiles`.
+- Igualmente, `005_v12_multicurrency_priority_jobs.sql` **NO convierte ni reinterpreta automáticamente** `bank_balance_usd`/`cash_balance_usd`; únicamente añade `bank_balance_ars DEFAULT NULL` y `cash_balance_ars DEFAULT NULL` para que el propietario concilie y cargue manualmente sus saldos nominales reales en ARS y USD al iniciar sesión.
+- **No se ejecuta ninguna migración de limpieza** ni se reinicia CHICHA (se conservan intactos Nivel `1`, `400 XP`, el activo, las 7 deudas, los 2 proyectos y los 11 movimientos).
 
 ---
 

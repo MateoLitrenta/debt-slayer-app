@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { validateOwnerSession } from '../../lib/authGuard.ts'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? ''
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? ''
@@ -52,3 +53,30 @@ export function getSupabaseClient(): SupabaseClient | null {
 }
 
 export const supabase = getSupabaseClient()
+
+/**
+ * Hidrata la sesión en memoria del cliente Supabase tras autenticación real en servidor
+ * y verifica el claim inmutable de propietario (`app_metadata.debt_slayer_owner === true`).
+ */
+export async function hydrateBrowserSupabaseSession(tokens: {
+  accessToken: string
+  refreshToken: string
+}): Promise<{ authorized: boolean; userId: string | null }> {
+  const client = getSupabaseClient()
+  if (!client) return { authorized: false, userId: null }
+
+  const { data, error } = await client.auth.setSession({
+    access_token: tokens.accessToken,
+    refresh_token: tokens.refreshToken,
+  })
+  if (error || !data.session || !data.user) {
+    return { authorized: false, userId: null }
+  }
+
+  const check = validateOwnerSession(data.user, { isSandbox: isIsolatedPreviewMode() })
+  if (!check.authorized || !check.userId) {
+    await client.auth.signOut().catch(() => {})
+    return { authorized: false, userId: null }
+  }
+  return { authorized: true, userId: check.userId }
+}

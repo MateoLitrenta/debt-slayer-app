@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server'
 import {
-  checkRecoveryRateLimit,
+  checkRecoveryRateLimitPersistent,
   createEphemeralServerSupabaseClient,
   enforceMinimumFailureDelay,
   extractClientIp,
   getServerSupabaseConfig,
-  recordRecoveryAttempt,
+  recordRecoveryAttemptPersistent,
 } from '@/lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
@@ -22,7 +22,7 @@ const NO_STORE_HEADERS = {
 export async function POST(request: Request) {
   const startedAt = Date.now()
   const clientIp = extractClientIp(request.headers)
-  const limit = checkRecoveryRateLimit(clientIp)
+  const limit = await checkRecoveryRateLimitPersistent(clientIp)
 
   if (!limit.allowed) {
     await enforceMinimumFailureDelay(startedAt)
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     )
   }
 
-  recordRecoveryAttempt(clientIp)
+  await recordRecoveryAttemptPersistent(clientIp)
 
   const config = getServerSupabaseConfig()
   const client = createEphemeralServerSupabaseClient()
@@ -46,7 +46,7 @@ export async function POST(request: Request) {
     try {
       const origin = request.headers.get('origin') ?? undefined
       await client.auth.resetPasswordForEmail(config.ownerEmail, {
-        redirectTo: origin ? `${origin}/` : undefined,
+        redirectTo: origin ? `${origin}/?recovery=1` : undefined,
       })
     } catch {
       // Respuesta neutra para no revelar estado de configuración ni identidad

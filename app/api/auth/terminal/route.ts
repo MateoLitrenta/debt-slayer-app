@@ -4,11 +4,11 @@ import {
   REFRESH_COOKIE_NAME,
   authenticateTerminalCodeServer,
   buildAuthCookieOptions,
-  checkAuthRateLimit,
+  checkTerminalRateLimitPersistent,
   enforceMinimumFailureDelay,
   extractClientIp,
-  recordFailedAuthAttempt,
-  resetAuthRateLimit,
+  recordTerminalFailurePersistent,
+  resetTerminalRateLimitPersistent,
 } from '@/lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   const startedAt = Date.now()
   const clientIp = extractClientIp(request.headers)
 
-  const rateCheck = checkAuthRateLimit(clientIp)
+  const rateCheck = await checkTerminalRateLimitPersistent(clientIp)
   if (!rateCheck.allowed) {
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json(
@@ -49,13 +49,13 @@ export async function POST(request: Request) {
       rawCode = body.code
     }
   } catch {
-    recordFailedAuthAttempt(clientIp)
+    await recordTerminalFailurePersistent(clientIp)
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json({ granted: false }, { status: 400, headers: NO_STORE_HEADERS })
   }
 
   if (rawCode.length === 0) {
-    const afterFail = recordFailedAuthAttempt(clientIp)
+    const afterFail = await recordTerminalFailurePersistent(clientIp)
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json(
       {
@@ -83,7 +83,7 @@ export async function POST(request: Request) {
       )
     }
 
-    const afterFail = recordFailedAuthAttempt(clientIp)
+    const afterFail = await recordTerminalFailurePersistent(clientIp)
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json(
       {
@@ -100,7 +100,7 @@ export async function POST(request: Request) {
     )
   }
 
-  resetAuthRateLimit(clientIp)
+  await resetTerminalRateLimitPersistent(clientIp)
 
   const response = NextResponse.json(
     {
@@ -108,6 +108,7 @@ export async function POST(request: Request) {
       userId: result.userId,
       accessToken: result.accessToken,
       refreshToken: result.refreshToken,
+      expiresAt: result.expiresAt,
     },
     { status: 200, headers: NO_STORE_HEADERS },
   )
