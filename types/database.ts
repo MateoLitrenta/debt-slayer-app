@@ -18,6 +18,8 @@ export interface ProfileRow {
   net_worth: number | null
   bank_balance_usd?: number | null
   cash_balance_usd?: number | null
+  bank_balance_ars?: number | null
+  cash_balance_ars?: number | null
   usd_ars_rate?: number | null
 }
 
@@ -31,6 +33,8 @@ export interface DebtRow {
   debt_category?: DebtCategory
   currency?: CurrencyCode
   original_amount?: number
+  priority_order?: number | null
+  created_at?: string
 }
 
 export interface AssetRow {
@@ -114,6 +118,31 @@ export interface CustomHabitRow {
   created_at?: string
 }
 
+export type JobEmploymentType =
+  | 'dependencia'
+  | 'freelance'
+  | 'medio_tiempo'
+  | 'contrato'
+  | 'otro'
+
+export type JobStatus = 'active' | 'ended'
+
+export interface UserJobRow {
+  id: string
+  user_id: string
+  employer: string
+  role_title: string
+  job_type: JobEmploymentType
+  expected_salary: number
+  currency: CurrencyCode
+  frequency: RecurrenceFrequency
+  pay_day?: number | null
+  start_date?: string | null
+  notes?: string | null
+  status: JobStatus
+  created_at?: string
+}
+
 export interface TransactionRow {
   id: string
   user_id: string
@@ -125,6 +154,7 @@ export interface TransactionRow {
   original_amount?: number
   payment_source?: string
   project_id?: string | null
+  job_id?: string | null
 }
 
 export interface FinancialSnapshotRow {
@@ -132,6 +162,7 @@ export interface FinancialSnapshotRow {
   user_id: string
   snapshot_date: string
   liquidity_usd: number
+  liquidity_ars?: number
   assets_usd: number
   debts_usd: number
   net_worth_usd: number
@@ -157,6 +188,7 @@ export interface DashboardSnapshot {
   progression: ProgressionPoint[]
   incomeSources: IncomeSourceRow[]
   projects: UserProjectRow[]
+  jobs: UserJobRow[]
   expenseTemplates: ExpenseTemplateRow[]
   customHabits: CustomHabitRow[]
 }

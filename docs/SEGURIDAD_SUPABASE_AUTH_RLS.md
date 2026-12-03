@@ -107,3 +107,52 @@ Si se necesitara cortar el acceso público de inmediato (en segundos) antes de f
 ### Paso 5 — Procedimiento de recuperación / Rollback
 - Si ocurre cualquier error durante la ejecución SQL, PostgreSQL revierte la transacción automáticamente (`ROLLBACK`) sin modificar datos.
 - Si el propietario no pudiera acceder tras migrar por falta de claim refrescado, usar [001_rollback_plan.sql](../supabase/proposals/001_rollback_plan.sql) (re-aplicar `raw_app_meta_data` + `signOut`/`signIn`) o restaurar desde el respaldo del Paso 1. **Nunca reabrir políticas públicas `anon`.**
+
+
+---
+
+## 7. Actualización V1.2 — Terminal de Acceso Privado de Ciencia Ficción (Validación Exclusiva en Servidor)
+
+En Debt Slayer V1.2 la pantalla de acceso tradicional fue reemplazada por una **terminal privada de ciencia ficción** (`components/SecretAccessTerminal.tsx`) con un único campo enmascarado libre (sin correo, sin nombre de usuario, sin pistas, sin longitud visible ni validación en vivo).
+
+### 7.1 Arquitectura de seguridad real
+
+- **Validación exclusivamente del lado servidor**:
+  - `POST /api/auth/terminal` recibe el código exacto ingresado (preservando letras, números, espacios y símbolos sin `.trim()`) y lo valida en el servidor contra Supabase Auth (`signInWithPassword`) usando la variable de entorno **solo servidor** `DEBT_SLAYER_OWNER_EMAIL`.
+  - Jamás se expone ningún código, hash, correo ni credencial en el bundle de cliente, en variables `NEXT_PUBLIC_*`, en `localStorage`, en pruebas ni en GitHub.
+  - No existe ningún código por defecto embebido en la aplicación.
+- **Sesión persistente mediante cookies `HttpOnly` y cero `refreshToken` en cliente**:
+  - Al validarse la identidad y confirmar `app_metadata.debt_slayer_owner === true`, el servidor emite cookies `ds_auth_access` y `ds_auth_refresh` con atributos `HttpOnly; SameSite=Lax; Secure` (en producción HTTPS) y `Cache-Control: no-store`.
+  - **Protección del `refreshToken`**: ni `POST /api/auth/terminal` ni `GET /api/auth/session` devuelven jamás `refreshToken` en respuestas JSON; vive exclusivamente en cookie `HttpOnly` del servidor.
+  - En modo estricto (`NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`), `utils/supabase/client.ts` utiliza el callback nativo `accessToken: async () => ...` de `@supabase/supabase-js`, manteniendo únicamente el JWT de acceso de corta duración en una clausura privada de memoria JS (cero `localStorage`, cero `sessionStorage`), con expiración real decodificada desde `exp`, single-flight y coordinación multi-pestaña (`navigator.locks` + `BroadcastChannel('debt-slayer-auth-sync')`).
+  - **Distinción técnica honesta en cierre de sesión (`POST /api/auth/logout`)**: el `refreshToken` queda revocado de inmediato en servidor (`signOut({ scope: 'global' })`), las cookies `HttpOnly` se borran y la app purga de inmediato el JWT y los datos financieros en memoria en todas las pestañas abiertas; el JWT de acceso stateless emitido anteriormente solo expira criptográficamente al cumplirse su claim `exp` (corta duración), pero ya no puede renovarse ni permanece accesible en la aplicación.
+- **Protección contra fuerza bruta persistente y fail-closed (Vercel Serverless)**:
+  - `lib/serverAuth.ts` exige un backend persistente obligatorio en producción estricta (`NODE_ENV=production` y `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`):
+    1. **Opción predeterminada (sin servicios extra)**: tabla privada `public.auth_rate_limits` (creada en `005`, revocada a `PUBLIC`, `anon` y `authenticated`, con RLS habilitada sin políticas públicas) + RPC atómica `ds_auth_rate_limit_consume` (`SELECT ... FOR UPDATE`) invocada exclusivamente desde el servidor vía `SUPABASE_SERVICE_ROLE_KEY`.
+    2. **Opción alternativa**: Upstash Redis REST (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`).
+  - **Política fail-closed**: si el backend persistente no está configurado o falla en producción estricta, el servidor responde **HTTP `503`** y jamás cae en un `Map` en memoria local (el fallback en memoria queda restringido exclusivamente a desarrollo local y pruebas unitarias).
+  - La reserva del intento ocurre **antes** de verificar credenciales contra Supabase Auth (bloqueando ráfagas concurrentes), confía en Vercel solo en cabeceras de infraestructura (`x-vercel-forwarded-for`, `x-real-ip`), hashea cada IP con **HMAC-SHA256** con pepper de servidor, aplica doble cuota (5 intentos/15 min por IP + 25 intentos/15 min global → HTTP `429` con `Retry-After`) y valida `Origin` / `Sec-Fetch-Site` (CSRF → HTTP `403`).
+- **Uso efectivo de la sesión autenticada en TODAS las operaciones financieras**:
+  - `lib/lifeRpgService.ts` (`getAuthorizedProductionClient()`) exige un JWT vigente en memoria del propietario (`auth.uid()` + `app_metadata.debt_slayer_owner === true`) en cada lectura, escritura y RPC cuando `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`. Si el JWT está por vencer (< 90 s según `exp`), lo renueva vía `GET /api/auth/session` (cookie `HttpOnly`); si la sesión fue revocada, lanza `AuthSessionExpiredError`, limpia la memoria en todas las pestañas y bloquea en la terminal (jamás cae en `anon`).
+- **Recuperación segura end-to-end sin exponer identidad**:
+  - `POST /api/auth/recovery` (con límite persistente de 2 solicitudes cada 15 min) dispara el enlace de restablecimiento únicamente hacia `DEBT_SLAYER_OWNER_EMAIL` del lado servidor.
+  - `POST /api/auth/recovery/complete` valida en servidor que el token de recuperación pertenezca exclusivamente a la cuenta con `app_metadata.debt_slayer_owner === true`, actualiza la clave conservando espacios y revoca las sesiones anteriores.
+- **Cobertura RLS total en `001_harden_rls_and_migrate_owner.sql`**:
+  - Actualizada para preservar `bank_balance_usd`, `cash_balance_usd`, `bank_balance_ars`, `cash_balance_ars` y `usd_ars_rate` en `profiles`, migrar y proteger las **11 tablas** (`profiles`, `assets`, `debts`, `physical_stats`, `transactions`, `financial_snapshots`, `income_sources`, `user_projects`, `expense_templates`, `custom_habits`, `user_jobs`) y revocar `EXECUTE` de `anon`/`PUBLIC` en todas las RPCs `mvp_*`.
+
+### 7.2 Cómo configurar tu código secreto personal (sin compartir secretos con el agente)
+
+1. En **Supabase Dashboard → Authentication → Providers → Email**, asegurarse de tener **deshabilitado** *Allow new users to sign up* (registros públicos cerrados).
+2. En **Supabase Dashboard → Authentication → Users → Add user**, crear tu cuenta privada ingresando:
+   - Tu correo personal privado.
+   - En el campo **Password**, ingresar directamente tu **código secreto personal** (puede contener letras, números, **espacios** y símbolos; Supabase lo guarda hasheado con bcrypt del lado servidor).
+   - Copiar el UUID (`<OWNER_AUTH_UID>`) generado para ese usuario.
+3. En **Supabase SQL Editor**, luego de respaldar la base y aplicar `005`, editar `v_owner_id` en `supabase/proposals/001_harden_rls_and_migrate_owner.sql` con `<OWNER_AUTH_UID>` y ejecutarla.
+4. En **Vercel → Settings → Environment Variables** (solo en entorno **Production**):
+   - Agregar `DEBT_SLAYER_OWNER_EMAIL` (sin prefijo `NEXT_PUBLIC_`, marcada como **Sensitive**) con tu correo privado de Supabase Auth.
+   - Agregar `SUPABASE_SERVICE_ROLE_KEY` (sin prefijo `NEXT_PUBLIC_`, marcada como **Sensitive**) desde Supabase → Settings → API para habilitar el rate limiter persistente multi-instancia en `public.auth_rate_limits` (o alternativamente `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`).
+   - Cambiar `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH` a `true`.
+5. Redesplegar Producción en Vercel. A partir de ese instante:
+   - La app abre directamente en la terminal de acceso restringido.
+   - Solo tu código secreto personal desbloquea el tablero y habilita las lecturas/escrituras protegidas por RLS.
+   - La advertencia temporal de entorno no privado desaparece automáticamente al quedar activa la autenticación estricta.

@@ -100,3 +100,40 @@
 1. Cuando el propietario decida pasar de datos de prueba a datos financieros reales, ejecutar el cierre de seguridad con Supabase Auth (`001` ampliada a `financial_snapshots` y las 4 tablas de `004` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`).
 2. Agregar evoluciones visuales desbloqueables para CHICHA y nuevos escenarios porteños vinculados a hitos financieros reales.
 3. Agregar workflow de CI en GitHub Actions (`npm run lint`, `npx tsc --noEmit`, `npm test`, `npm run build`).
+
+
+---
+
+## 5. Iteración Debt Slayer V1.2 (`antigravity/debt-slayer-v1.2` — Endurecimiento de seguridad completo, pausa coordinada antes de `005`/`001` y merge a `main`)
+
+> **Estado de producción:** Intacta (`main` en `a192f642cdad780b89a7dcbfe476dae0c913cc61`; migraciones aplicadas: `002a`, `003`, `004`). Respaldo fresco pre-`005` verificado (`backup_vgrlkblhxpzhsgscquuo_pre_005_v12.json`, SHA-256 `4762ea171d617036e6ae2b0a7beb5eddcd074f4a8980969ffa085628f8b9b2d5`). Pendiente únicamente carga de variables privadas en Vercel Production + ejecución de `005` y `001` en Supabase SQL Editor (por auto-cancelación de DDL del cliente MCP y ausencia de CLI/MCP de Vercel) antes del merge final a `main`.
+
+### Mejoras implementadas y endurecimiento final (4 bloques + seguridad estricta)
+
+1. **Bloque A — Terminal de Acceso Privado de Ciencia Ficción + Seguridad Estricta**:
+   - `components/SecretAccessTerminal.tsx`: pantalla completa dark cyberpunk aprobada en Preview (sin cambios visuales en esta fase).
+   - **Rate limiter persistente fail-closed (`lib/serverAuth.ts` + `005`)**: en producción estricta (`NODE_ENV=production` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`) exige backend persistente (`public.auth_rate_limits` vía `SUPABASE_SERVICE_ROLE_KEY` o Upstash Redis). Si falta o falla devuelve **HTTP `503`** sin fallback silencioso a `Map`. Reserva atómica `ds_auth_rate_limit_consume` (`SELECT ... FOR UPDATE`) previa a verificar credenciales, confiando en Vercel solo en `x-vercel-forwarded-for` / `x-real-ip` con hash **HMAC-SHA256**.
+   - **Protección de `refreshToken` y tokens en navegador (`app/api/auth/*` + `utils/supabase/client.ts`)**: `POST /api/auth/terminal` y `GET /api/auth/session` **nunca** devuelven `refreshToken` en JSON (reside exclusivamente en cookie `HttpOnly; Secure; SameSite=Lax`). El cliente Supabase estricto usa callback nativo `accessToken: async () => ...` con JWT de corta duración únicamente en memoria JS, `exp` decodificado real, `Cache-Control: no-store`, validación CSRF/Origin (`403`) y coordinación multi-pestaña (`navigator.locks` + `BroadcastChannel`).
+   - `supabase/proposals/001_harden_rls_and_migrate_owner.sql`: configurada con el `OWNER_AUTH_UID` real verificado (`e144f7c7-b292-4579-9afb-7c8a633ba44a`), bloqueos de tabla, guardias transaccionales (`auth.users`, `email_confirmed_at IS NOT NULL`, sumas y conteos exactos), preservación de columnas ARS/USD, cobertura de las **11 tablas** + `auth_rate_limits` y revocación de `anon` en todas las RPCs `mvp_*`.
+   - **Validaciones ejecutadas**: `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores), `npm test` (**26/26** en verde), `npm run build` OK, auditoría de bundle `.next/static/` (cero secretos) y prueba E2E aislada con `PGlite` + Next.js producción (respaldo real + `005` + `001` sin modificar, CSRF `403`, falla de backend `503`, ráfaga concurrente de 10 requests limitada a 5 intentos en Auth, cero `refreshToken` en JSON, operaciones PostgREST/RPC autenticadas vía `accessToken`, rotación, logout, recuperación y bloqueo a `anon`/cuenta ajena).
+2. **Bloque B — Orden Manual y Prioridad de Deudas**:
+   - Eliminado el ordenamiento automático por `total_amount`.
+   - `components/DebtCard.tsx` + `lib/rpgLogic.ts`: drag-and-drop con indicador visual, botones ↑/↓, accesibilidad por teclado, posición `#1` destacada sutilmente, nuevas deudas al final, deudas saldadas separadas abajo y persistencia atómica vía `mvp_reorder_debts` sin alterar saldos, patrimonio ni experiencia.
+3. **Bloque C — Liquidez Independiente en Pesos (ARS) y Dólares (USD)**:
+   - Separación nominal completa en `profiles` (`bank_balance_ars`, `cash_balance_ars`, `bank_balance_usd`, `cash_balance_usd`, `usd_ars_rate`) y en `HeroSection.tsx`, `TopBar.tsx`, `InitialSetupModal.tsx`, `QuickEventModal.tsx` y `PayDebtModal.tsx`.
+   - Cambiar la cotización manual nunca altera saldos nominales ARS ni USD; sin cotización y con saldo ARS ≠ 0 muestra `Pendiente de cotización`; gastos/ingresos ARS afectan solo ARS y pagos de deuda desde ARS exigen confirmación explícita de conversión.
+4. **Bloque D — Trabajos Actuales + Propuesta SQL `005` + Documentación**:
+   - `components/JobsPanel.tsx` ubicado **antes de Proyectos**, vacío al inicio (cero presets), con resumen de trabajos activos, ingreso mensual estimado separado en ARS y USD, próximos cobros, CRUD completo, confirmación para eliminar preservando historial (`ON DELETE SET NULL`), cobro real vinculado por `job_id` y aviso anti-duplicado.
+   - Propuesta SQL [005_v12_multicurrency_priority_jobs.sql](../supabase/proposals/005_v12_multicurrency_priority_jobs.sql) (sin políticas `anon` en `user_jobs`) y guía [MIGRACION_Y_CONCILIACION_V12.md](./MIGRACION_Y_CONCILIACION_V12.md).
+
+### Validaciones reales ejecutadas en V1.2 (incluye endurecimiento de seguridad pre-publicación)
+- `npx tsc --noEmit`: 0 errores.
+- `npm run lint`: 0 errores, 0 advertencias.
+- `npm test`: **26/26 pruebas aprobadas** (incluyendo `tests/v12-features.test.ts`).
+- `npm run build`: exitoso (`/` + 5 rutas dinámicas `/api/auth/*` incluyendo `/api/auth/recovery/complete` + Middleware), 0 secretos/variables de servidor en `.next/static/`.
+- **Pruebas reales de autenticación y persistencia en entorno aislado (`PGlite` + Next.js producción + Supabase Auth/PostgREST aislado sobre el respaldo real `2026-12-03T04:23:26Z`)**:
+  - Preservación íntegra de los datos reales de producción (`7` deudas, `1` activo, `2` proyectos, `11` transacciones, `1` snapshot, CHICHA `400 XP`).
+  - Rate limiter persistente multi-instancia en `public.auth_rate_limits` (IPs hasheadas SHA-256, bloqueo HTTP `429` al 5º intento entre instancias, tabla/RPCs inaccesibles para `anon` y `authenticated`).
+  - Login real con código que contiene espacios, cookies `HttpOnly; SameSite=Lax`, ejecución de operaciones financieras reales portando JWT del propietario (`Authorization: Bearer <owner_jwt>`) bajo RLS estricta de 11 tablas (`anon` bloqueado y cuenta ajena con `0` filas).
+  - Renovación/rotación automática de JWT expirado vía `GET /api/auth/session`, cierre de sesión global con revocación real (`401` posterior) y recuperación completa (`POST /api/auth/recovery` + `POST /api/auth/recovery/complete` bloqueando cuentas ajenas).
+- **Chrome headless E2E**: terminal (idle/denegado/concedido + video `.mp4`), liquidez ARS/USD independiente + invarianza ante cotización, trabajos antes de proyectos, prioridad manual de deudas, persistencia tras recarga, responsive (`320`, `390`, `768`, `1280`, `1440` px sin desborde), `prefers-reduced-motion: reduce`, `0` errores de consola y `0` llamadas a Supabase en Preview.

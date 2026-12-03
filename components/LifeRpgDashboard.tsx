@@ -14,11 +14,14 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import AssetsPanel from '@/components/AssetsPanel'
-import AuthGatePanel from '@/components/AuthGatePanel'
+import SecretAccessTerminal, {
+  type TerminalSessionTokens,
+} from '@/components/SecretAccessTerminal'
 import CashFlowDeck from '@/components/CashFlowDeck'
 import DebtCard from '@/components/DebtCard'
 import HeroSection from '@/components/HeroSection'
 import InitialSetupModal from '@/components/InitialSetupModal'
+import JobsPanel, { type SaveJobPayload } from '@/components/JobsPanel'
 import MovementLog from '@/components/MovementLog'
 import PayDebtModal from '@/components/PayDebtModal'
 import PhysicalStatusPanel from '@/components/PhysicalStatusPanel'
@@ -33,27 +36,32 @@ import type { ChichaState } from '@/components/chicha/types'
 import {
   canPersistFinancialChange,
   isStrictSupabaseAuthEnabled,
-  validateOwnerSession,
 } from '@/lib/authGuard'
 import {
+  clearInMemoryAccessSession,
   createClientTxId,
   deleteAssetRow,
   deleteCustomHabitRow,
   deleteExpenseTemplateRow,
   deleteIncomeSourceRow,
+  deleteUserJobRow,
   deleteUserProjectRow,
   fetchSupabaseDashboard,
   insertCustomHabitRow,
   insertExpenseTemplateRow,
   insertIncomeSourceRow,
   insertTransactionRow,
+  insertUserJobRow,
   insertUserProjectRow,
+  isAuthSessionExpiredError,
   persistAssetAdditionAtomic,
   persistDebtCreationAtomic,
   persistDebtPaymentAtomic,
+  persistDebtPriorityOrder,
   persistExpenseAtomic,
   persistIncomeAtomic,
   persistInitialBalancesAtomic,
+  setInMemoryAccessSession,
   syncProfileProgress,
   updateAssetRow,
   updateCustomHabitRow,
@@ -61,6 +69,7 @@ import {
   updateExpenseTemplateRow,
   updateIncomeSourceRow,
   updatePhysicalStatsRow,
+  updateUserJobRow,
   updateUserProjectRow,
   upsertDailyFinancialSnapshot,
 } from '@/lib/lifeRpgService'
@@ -78,10 +87,16 @@ import {
   computeLifeMetrics,
   createEmptyDashboardSnapshot,
   deriveChichaState,
+  formatArs,
   formatCurrencyAmount,
   formatUsd,
-  getDebtRemaining,
+  getNextDebtPriorityOrder,
+  hasSimilarIncomeSource,
+  isDebtActive,
   isRegisteredNumber,
+  moveActiveDebtByOffset,
+  reorderActiveDebts,
+  sortActiveDebtsByPriority,
 } from '@/lib/rpgLogic'
 import type {
   CurrencyCode,
@@ -94,12 +109,15 @@ import type {
   RecurrenceFrequency,
   TransactionRow,
   TransactionType,
+  UserJobRow,
   UserProjectRow,
 } from '@/types/database'
 import {
   getSupabaseClient,
   isIsolatedPreviewMode,
   isSupabaseConfigured,
+  refreshAccessTokenFromServer,
+  subscribeAuthSync,
 } from '@/utils/supabase/client'
 
 const LEGACY_FALLBACK_USER_ID = DEMO_USER_ID
@@ -121,14 +139,17 @@ export default function LifeRpgDashboard() {
   const [authenticatedOwnerId, setAuthenticatedOwnerId] = useState<string | null>(null)
   const [authBlockReason, setAuthBlockReason] = useState<
     'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden' | null
-  >(null)
+  >(() => (isStrictSupabaseAuthEnabled() ? 'unauthenticated' : null))
   const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
+  const [previewTerminalOpen, setPreviewTerminalOpen] = useState(false)
   const [initialLoading, setInitialLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
 
   const [initialSetupOpen, setInitialSetupOpen] = useState(false)
   const [selectedDebt, setSelectedDebt] = useState<DebtRow | null>(null)
+  const [draggingDebtId, setDraggingDebtId] = useState<string | null>(null)
+  const [dragOverDebtId, setDragOverDebtId] = useState<string | null>(null)
   const [quickModal, setQuickModal] = useState<{
     mode: QuickModalMode
     targetDebt: DebtRow | null
@@ -194,6 +215,10 @@ export default function LifeRpgDashboard() {
     if (isolated) {
       let restored = false
       if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search)
+        if (params.get('terminal') === '1') {
+          setPreviewTerminalOpen(true)
+        }
         try {
           const raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY)
           if (raw) {
@@ -209,6 +234,7 @@ export default function LifeRpgDashboard() {
                 ...parsed.data,
                 incomeSources: parsed.data.incomeSources ?? [],
                 projects: parsed.data.projects ?? [],
+                jobs: parsed.data.jobs ?? [],
                 expenseTemplates: parsed.data.expenseTemplates ?? [],
                 customHabits: parsed.data.customHabits ?? [],
               })
@@ -252,27 +278,94 @@ export default function LifeRpgDashboard() {
         let targetUserId = LEGACY_FALLBACK_USER_ID
 
         if (strictAuthEnabled) {
-          if (!client) {
-            if (active) setAuthBlockReason('unauthenticated')
-            return
-          }
-          const {
-            data: { session },
-          } = await client.auth.getSession()
-          const check = validateOwnerSession(session?.user, { isSandbox: isolated })
-          if (!check.authorized || !check.userId) {
+          if (
+            typeof window !== 'undefined' &&
+            window.location.hash.includes('type=recovery')
+          ) {
             if (active) {
               setAuthenticatedOwnerId(null)
               setDbConnected(false)
-              if (check.reason !== 'sandbox_isolated' && check.reason !== 'ok') {
-                setAuthBlockReason(check.reason)
-              }
+              setAuthBlockReason('unauthenticated')
             }
             return
           }
-          targetUserId = check.userId
+          if (!client) {
+            if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason('unauthenticated')
+            }
+            return
+          }
+
+          // Verificar sesión real del lado servidor mediante cookie HttpOnly (sin refreshToken en navegador)
+          let verifiedUserId: string | null = null
+          try {
+            const sessionRes = await fetch('/api/auth/session', {
+              method: 'GET',
+              credentials: 'same-origin',
+              cache: 'no-store',
+            })
+            const sessionJson = (await sessionRes.json().catch(() => ({}))) as {
+              authenticated?: boolean
+              userId?: string
+              accessToken?: string
+              expiresAt?: number
+              reason?: 'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden'
+            }
+
+            if (
+              sessionRes.ok &&
+              sessionJson.authenticated &&
+              sessionJson.userId &&
+              sessionJson.accessToken
+            ) {
+              const hydrated = setInMemoryAccessSession(
+                {
+                  userId: sessionJson.userId,
+                  accessToken: sessionJson.accessToken,
+                  expiresAt: sessionJson.expiresAt,
+                },
+                { broadcast: false },
+              )
+              if (hydrated.authorized && hydrated.userId) {
+                verifiedUserId = hydrated.userId
+              } else if (active) {
+                clearInMemoryAccessSession(false)
+                setAuthenticatedOwnerId(null)
+                setDbConnected(false)
+                setAuthBlockReason('not_owner')
+                return
+              }
+            } else if (active) {
+              clearInMemoryAccessSession(false)
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason(sessionJson.reason ?? 'unauthenticated')
+              return
+            }
+          } catch {
+            if (active) {
+              clearInMemoryAccessSession(false)
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason('unauthenticated')
+            }
+            return
+          }
+
+          if (!verifiedUserId) {
+            if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason('unauthenticated')
+            }
+            return
+          }
+
+          targetUserId = verifiedUserId
           if (active) {
-            setAuthenticatedOwnerId(check.userId)
+            setAuthenticatedOwnerId(verifiedUserId)
             setAuthBlockReason(null)
           }
         }
@@ -309,16 +402,21 @@ export default function LifeRpgDashboard() {
 
     hydrateChicha()
 
-    const authSubscription =
-      strictAuthEnabled && client
-        ? client.auth.onAuthStateChange(() => {
-            if (active) setAuthRefreshNonce((n) => n + 1)
-          }).data.subscription
-        : null
+    const unsubscribeSync = strictAuthEnabled
+      ? subscribeAuthSync((event) => {
+          if (!active) return
+          if (event.type === 'LOGGED_OUT') {
+            setData(createEmptyDashboardSnapshot())
+            setAuthenticatedOwnerId(null)
+            setDbConnected(false)
+            setAuthBlockReason('unauthenticated')
+          }
+        })
+      : null
 
     return () => {
       active = false
-      authSubscription?.unsubscribe()
+      unsubscribeSync?.()
     }
   }, [strictAuthEnabled, authRefreshNonce])
 
@@ -345,6 +443,12 @@ export default function LifeRpgDashboard() {
   const showStatePreviewControls =
     isSandbox || process.env.NODE_ENV === 'development'
 
+  const rawBankArs = isRegisteredNumber(data.profile.bank_balance_ars)
+    ? Number(data.profile.bank_balance_ars)
+    : null
+  const rawCashArs = isRegisteredNumber(data.profile.cash_balance_ars)
+    ? Number(data.profile.cash_balance_ars)
+    : null
   const rawBankUsd = isRegisteredNumber(data.profile.bank_balance_usd)
     ? Number(data.profile.bank_balance_usd)
     : null
@@ -356,12 +460,15 @@ export default function LifeRpgDashboard() {
     : null
 
   const metrics = computeLifeMetrics(data.assets, data.debts, data.monthlyTransactions, {
+    bankBalanceArs: rawBankArs,
+    cashBalanceArs: rawCashArs,
     bankBalanceUsd: rawBankUsd,
     cashBalanceUsd: rawCashUsd,
+    usdArsRate: rawUsdArsRate,
   })
   const financialHealth = computeFinancialHealthScore(metrics, healthSessionDelta)
-  const activeDebts = data.debts.filter((d) => getDebtRemaining(d) > 0 && d.is_active)
-  const paidDebts = data.debts.filter((d) => getDebtRemaining(d) <= 0 || !d.is_active)
+  const activeDebts = sortActiveDebtsByPriority(data.debts)
+  const paidDebts = data.debts.filter((d) => !isDebtActive(d))
   const orderedDebts = [...activeDebts, ...paidDebts]
 
   const derivedChichaState = deriveChichaState({
@@ -380,6 +487,7 @@ export default function LifeRpgDashboard() {
       original_amount?: number
       payment_source?: string
       project_id?: string | null
+      job_id?: string | null
     },
   ): TransactionRow => ({
     id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -391,10 +499,80 @@ export default function LifeRpgDashboard() {
     ...extra,
   })
 
+  const handleTerminalAccessGranted = useCallback(async (tokens?: TerminalSessionTokens) => {
+    if (tokens?.userId && tokens?.accessToken) {
+      const hydrated = setInMemoryAccessSession({
+        userId: tokens.userId,
+        accessToken: tokens.accessToken,
+        expiresAt: tokens.expiresAt,
+      })
+      if (!hydrated.authorized || !hydrated.userId) {
+        clearInMemoryAccessSession(false)
+        setAuthenticatedOwnerId(null)
+        setDbConnected(false)
+        setAuthBlockReason('unauthenticated')
+        return
+      }
+      setAuthenticatedOwnerId(hydrated.userId)
+      setAuthBlockReason(null)
+      setAuthRefreshNonce((n) => n + 1)
+      return
+    }
+    setAuthRefreshNonce((n) => n + 1)
+  }, [])
+
+  // Mantener vigente el JWT en memoria (coordinado multi-pestaña) y bloquear al instante si se revocó
+  useEffect(() => {
+    if (!strictAuthEnabled || isSandbox || !authenticatedOwnerId) return
+    let active = true
+
+    const revalidateSession = async () => {
+      const refreshed = await refreshAccessTokenFromServer()
+      if (!active) return
+      if (!refreshed) {
+        setData(createEmptyDashboardSnapshot())
+        setAuthenticatedOwnerId(null)
+        setDbConnected(false)
+        setAuthBlockReason('unauthenticated')
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void revalidateSession()
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      void revalidateSession()
+    }, 10 * 60 * 1000)
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [strictAuthEnabled, isSandbox, authenticatedOwnerId])
+
   const handleSignOut = async () => {
-    const client = getSupabaseClient()
-    if (!client) return
-    await client.auth.signOut()
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+    } catch {
+      // Continuar limpieza local de memoria aunque la red falle
+    }
+    clearInMemoryAccessSession(true)
+    if (!strictAuthEnabled) {
+      const client = getSupabaseClient()
+      if (client) {
+        await client.auth.signOut().catch(() => {})
+      }
+    }
+    setData(createEmptyDashboardSnapshot())
     setAuthenticatedOwnerId(null)
     setDbConnected(false)
     setAuthBlockReason('unauthenticated')
@@ -402,6 +580,13 @@ export default function LifeRpgDashboard() {
 
   const recoverSnapshotOnSyncError = async (contextLabel: string, err: unknown) => {
     console.error(`Error sincronizando ${contextLabel}:`, err)
+    if (isAuthSessionExpiredError(err)) {
+      setData(createEmptyDashboardSnapshot())
+      setAuthenticatedOwnerId(null)
+      setDbConnected(false)
+      setAuthBlockReason('unauthenticated')
+      return
+    }
     setSyncError(
       `No se pudo guardar "${contextLabel}" en Supabase. Se recargó el estado consistente desde la base de datos.`,
     )
@@ -415,8 +600,10 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  // 0. SALDOS INICIALES (Banco, Efectivo y Cotización — sin contar como ingresos del mes)
+  // 0. SALDOS INICIALES INDEPENDIENTES (ARS, USD y Cotización — sin contar como ingresos del mes)
   const handleSaveInitialBalances = async (payload: {
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     usdArsRate: number | null
@@ -428,19 +615,22 @@ export default function LifeRpgDashboard() {
     const clientTxId = createClientTxId('init')
     const nextProfile = {
       ...data.profile,
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       usd_ars_rate: payload.usdArsRate,
     }
-    const liquidityAmount =
-      Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
-    const newTx = appendLocalTx('initial_balance', liquidityAmount, payload.note)
-    const nextMonthly = [newTx, ...data.monthlyTransactions]
-    const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
+    const nextMetrics = computeLifeMetrics(data.assets, data.debts, data.monthlyTransactions, {
+      bankBalanceArs: payload.bankBalanceArs,
+      cashBalanceArs: payload.cashBalanceArs,
       bankBalanceUsd: payload.bankBalanceUsd,
       cashBalanceUsd: payload.cashBalanceUsd,
+      usdArsRate: payload.usdArsRate,
     })
+    const newTx = appendLocalTx('initial_balance', nextMetrics.totalLiquidity, payload.note)
+    const nextMonthly = [newTx, ...data.monthlyTransactions]
+    const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
 
     setData((prev) => ({
       ...prev,
@@ -464,10 +654,8 @@ export default function LifeRpgDashboard() {
 
     showToast({
       tone: 'income',
-      title: nextMetrics.hasLiquidityRegistered
-        ? `Liquidez actualizada: ${formatUsd(nextMetrics.totalLiquidity)}`
-        : 'Cotización USD/ARS guardada',
-      subtitle: 'Saldos iniciales registrados sin sumarse como ingresos del mes',
+      title: 'Saldos disponibles actualizados',
+      subtitle: 'Saldos ARS y USD independientes · Sin sumarse como ingresos del mes',
     })
 
     if (canPersistToDb) {
@@ -476,6 +664,8 @@ export default function LifeRpgDashboard() {
       setSyncError(null)
       try {
         await persistInitialBalancesAtomic(activeUserId, {
+          bankBalanceArs: payload.bankBalanceArs,
+          cashBalanceArs: payload.cashBalanceArs,
           bankBalanceUsd: payload.bankBalanceUsd,
           cashBalanceUsd: payload.cashBalanceUsd,
           usdArsRate: payload.usdArsRate,
@@ -492,6 +682,166 @@ export default function LifeRpgDashboard() {
         opInFlightRef.current = false
       }
     }
+  }
+
+  // 1B. TRABAJOS ACTUALES (independiente de Proyectos; guardar/editar/finalizar/eliminar NUNCA genera ingresos)
+  const handleSaveJob = async (payload: SaveJobPayload) => {
+    markSandboxDirty()
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        jobs: prev.jobs.map((j) =>
+          j.id === payload.id
+            ? {
+                ...j,
+                employer: payload.employer,
+                role_title: payload.role_title,
+                job_type: payload.job_type,
+                expected_salary: payload.expected_salary,
+                currency: payload.currency,
+                frequency: payload.frequency,
+                pay_day: payload.pay_day,
+                start_date: payload.start_date,
+                notes: payload.notes,
+              }
+            : j,
+        ),
+      }))
+      showToast({
+        tone: 'income',
+        title: `Trabajo actualizado: ${payload.employer}`,
+        subtitle: 'Guardado sin registrar cobro automático',
+      })
+      if (canPersistToDb) {
+        try {
+          await updateUserJobRow(payload.id, {
+            employer: payload.employer,
+            role_title: payload.role_title,
+            job_type: payload.job_type,
+            expected_salary: payload.expected_salary,
+            currency: payload.currency,
+            frequency: payload.frequency,
+            pay_day: payload.pay_day,
+            start_date: payload.start_date,
+            notes: payload.notes,
+          })
+        } catch (err) {
+          console.error('Error actualizando trabajo:', err)
+        }
+      }
+      return
+    }
+
+    const tempJob: UserJobRow = {
+      id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: activeUserId || DEMO_USER_ID,
+      employer: payload.employer,
+      role_title: payload.role_title,
+      job_type: payload.job_type,
+      expected_salary: payload.expected_salary,
+      currency: payload.currency,
+      frequency: payload.frequency,
+      pay_day: payload.pay_day,
+      start_date: payload.start_date,
+      notes: payload.notes,
+      status: 'active',
+      created_at: new Date().toISOString(),
+    }
+
+    setData((prev) => ({ ...prev, jobs: [tempJob, ...prev.jobs] }))
+    showToast({
+      tone: 'income',
+      title: `Trabajo agregado: ${payload.employer}`,
+      subtitle: 'Usá "Registrar cobro" cuando percibas un sueldo real',
+    })
+
+    if (canPersistToDb) {
+      try {
+        const saved = await insertUserJobRow(activeUserId, {
+          employer: payload.employer,
+          role_title: payload.role_title,
+          job_type: payload.job_type,
+          expected_salary: payload.expected_salary,
+          currency: payload.currency,
+          frequency: payload.frequency,
+          pay_day: payload.pay_day,
+          start_date: payload.start_date,
+          notes: payload.notes,
+          status: 'active',
+        })
+        if (saved) {
+          setData((prev) => ({
+            ...prev,
+            jobs: prev.jobs.map((j) => (j.id === tempJob.id ? saved : j)),
+          }))
+        }
+      } catch (err) {
+        console.error('Error guardando trabajo:', err)
+      }
+    }
+  }
+
+  const handleToggleJobStatus = async (job: UserJobRow) => {
+    markSandboxDirty()
+    const nextStatus = job.status === 'active' ? 'ended' : 'active'
+    setData((prev) => ({
+      ...prev,
+      jobs: prev.jobs.map((j) => (j.id === job.id ? { ...j, status: nextStatus } : j)),
+    }))
+    showToast({
+      tone: 'income',
+      title:
+        nextStatus === 'ended'
+          ? `Trabajo finalizado: ${job.employer}`
+          : `Trabajo reactivado: ${job.employer}`,
+      subtitle: 'El historial de cobros registrados se conserva intacto',
+    })
+    if (canPersistToDb) {
+      try {
+        await updateUserJobRow(job.id, { status: nextStatus })
+      } catch (err) {
+        console.error('Error actualizando estado de trabajo:', err)
+      }
+    }
+  }
+
+  const handleDeleteJob = async (jobId: string) => {
+    markSandboxDirty()
+    setData((prev) => ({
+      ...prev,
+      jobs: prev.jobs.filter((j) => j.id !== jobId),
+    }))
+    showToast({
+      tone: 'warning',
+      title: 'Trabajo eliminado',
+      subtitle: 'Los cobros ya confirmados permanecen en el historial',
+    })
+    if (canPersistToDb) {
+      try {
+        await deleteUserJobRow(jobId)
+      } catch (err) {
+        console.error('Error eliminando trabajo:', err)
+      }
+    }
+  }
+
+  const handleRecordJobPayment = (job: UserJobRow) => {
+    const similar = hasSimilarIncomeSource(job, data.incomeSources)
+    setQuickModal({
+      mode: 'income',
+      targetDebt: null,
+      prefill: {
+        label: `Sueldo · ${job.employer} (${job.role_title})`,
+        amount: job.expected_salary,
+        currency: job.currency,
+        jobId: job.id,
+        jobName: `${job.employer} — ${job.role_title}`,
+        duplicateWarning: similar
+          ? `Aviso anti-duplicado: ya tenés una fuente de ingreso frecuente similar ("${similar.name}"). Confirmá este cobro solo una vez.`
+          : undefined,
+        txCategory: 'fixed',
+      },
+    })
   }
 
   // 1. CATÁLOGOS PERSONALIZADOS DEL USUARIO (crear/editar/eliminar NUNCA genera cobros ni descuenta caja)
@@ -925,11 +1275,17 @@ export default function LifeRpgDashboard() {
     debtId,
     amount,
     source,
+    paymentCurrency,
+    sourceDebitAmount,
+    exchangeRateUsed,
     note,
   }: {
     debtId: string
     amount: number
     source: DebtPaymentSource
+    paymentCurrency: CurrencyCode
+    sourceDebitAmount: number
+    exchangeRateUsed: number | null
     note: string
   }) => {
     if (opInFlightRef.current) return
@@ -941,6 +1297,8 @@ export default function LifeRpgDashboard() {
       debtId,
       amountUsd: amount,
       source,
+      paymentCurrency,
+      sourceDebitAmount,
     })
     if (!acc.target || acc.effectivePayment <= 0) return
 
@@ -952,19 +1310,30 @@ export default function LifeRpgDashboard() {
     )
 
     const sourceLabel =
-      source === 'bank' ? 'desde Banco' : source === 'cash' ? 'desde Efectivo' : 'con fondos externos'
+      source === 'bank'
+        ? `desde Banco ${paymentCurrency}`
+        : source === 'cash'
+          ? `desde Efectivo ${paymentCurrency}`
+          : 'con fondos externos'
+    const conversionNote =
+      source !== 'external' && paymentCurrency === 'ARS'
+        ? ` (${formatArs(acc.sourceDebitAmount)}${exchangeRateUsed ? ` · TC ${exchangeRateUsed.toLocaleString('es-AR')}` : ''})`
+        : ''
     const noteSuffix = note.trim() ? ` (${note.trim()})` : ''
-    const txDescription = `Importe pagado ${formatUsd(acc.effectivePayment)} en ${acc.target.name} ${sourceLabel} (+${xpGain} experiencia)${noteSuffix}`
+    const txDescription = `Importe pagado ${formatUsd(acc.effectivePayment)}${conversionNote} en ${acc.target.name} ${sourceLabel} (+${xpGain} experiencia)${noteSuffix}`
     const localTx = appendLocalTx('debt_attack', acc.effectivePayment, txDescription, {
-      currency: 'USD',
-      original_amount: acc.effectivePayment,
+      currency: paymentCurrency,
+      original_amount: acc.sourceDebitAmount,
       payment_source: source,
     })
     const nextMonthly = [localTx, ...data.monthlyTransactions]
     const nextTransactions = [localTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(data.assets, acc.debts, nextMonthly, {
+      bankBalanceArs: acc.profile.bank_balance_ars,
+      cashBalanceArs: acc.profile.cash_balance_ars,
       bankBalanceUsd: acc.profile.bank_balance_usd,
       cashBalanceUsd: acc.profile.cash_balance_usd,
+      usdArsRate: acc.profile.usd_ars_rate,
     })
 
     const updatedDebt = acc.debts.find((d) => d.id === debtId)
@@ -1021,11 +1390,15 @@ export default function LifeRpgDashboard() {
         await persistDebtPaymentAtomic(activeUserId, {
           debtId,
           source,
+          paymentCurrency,
+          sourceDebitAmount: acc.sourceDebitAmount,
           amountUsd: acc.effectivePayment,
           nextPaidAmount: Number(updatedDebt.paid_amount),
           debtIsActive: updatedDebt.is_active,
           nextLevel,
           nextXp,
+          bankBalanceArs: acc.profile.bank_balance_ars ?? null,
+          cashBalanceArs: acc.profile.cash_balance_ars ?? null,
           bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
           cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
           totalAssets: nextMetrics.totalAssets,
@@ -1171,13 +1544,15 @@ export default function LifeRpgDashboard() {
         assets: data.assets,
         newAsset: tempAsset,
         funding,
+        currency: payload.currency,
+        originalAmount: payload.originalAmount,
       })
       const originLabel =
         funding === 'initial'
           ? 'saldo inicial'
           : funding === 'bank'
-            ? 'comprado desde Banco'
-            : 'comprado desde Efectivo'
+            ? `comprado desde Banco ${payload.currency}`
+            : `comprado desde Efectivo ${payload.currency}`
       const txDesc = `+${formatUsd(payload.amountUsd)}${currencyNote} Activo (${originLabel}): ${tempAsset.name} (+${xpGain} experiencia)`
       const newTx = appendLocalTx('asset_added', payload.amountUsd, txDesc, {
         currency: payload.currency,
@@ -1187,8 +1562,11 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(acc.assets, data.debts, nextMonthly, {
+        bankBalanceArs: acc.profile.bank_balance_ars,
+        cashBalanceArs: acc.profile.cash_balance_ars,
         bankBalanceUsd: acc.profile.bank_balance_usd,
         cashBalanceUsd: acc.profile.cash_balance_usd,
+        usdArsRate: acc.profile.usd_ars_rate,
       })
 
       setData((prev) => ({
@@ -1238,6 +1616,8 @@ export default function LifeRpgDashboard() {
             funding,
             nextLevel,
             nextXp,
+            bankBalanceArs: acc.profile.bank_balance_ars ?? null,
+            cashBalanceArs: acc.profile.cash_balance_ars ?? null,
             bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
             cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
@@ -1266,6 +1646,7 @@ export default function LifeRpgDashboard() {
 
     if (mode === 'debt') {
       const debtCategory = payload.debtCategory ?? 'personal'
+      const nextPriorityOrder = getNextDebtPriorityOrder(data.debts)
       const tempDebt: DebtRow = {
         id: `debt-${Date.now()}`,
         user_id: activeUserId || DEMO_USER_ID,
@@ -1276,8 +1657,10 @@ export default function LifeRpgDashboard() {
         debt_category: debtCategory,
         currency: payload.currency,
         original_amount: payload.originalAmount,
+        priority_order: nextPriorityOrder,
+        created_at: new Date().toISOString(),
       }
-      const updatedDebts = [tempDebt, ...data.debts]
+      const updatedDebts = [...data.debts, tempDebt]
       const txType: TransactionType = payload.isInitialDebt ? 'debt_initial' : 'debt_increase'
       const txDesc = payload.isInitialDebt
         ? `Deuda preexistente registrada: ${tempDebt.name} (${formatUsd(payload.amountUsd)}${currencyNote})`
@@ -1289,8 +1672,11 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
+        bankBalanceArs: rawBankArs,
+        cashBalanceArs: rawCashArs,
         bankBalanceUsd: rawBankUsd,
         cashBalanceUsd: rawCashUsd,
+        usdArsRate: rawUsdArsRate,
       })
 
       if (!payload.isInitialDebt) {
@@ -1376,8 +1762,11 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
+        bankBalanceArs: rawBankArs,
+        cashBalanceArs: rawCashArs,
         bankBalanceUsd: rawBankUsd,
         cashBalanceUsd: rawCashUsd,
+        usdArsRate: rawUsdArsRate,
       })
 
       setHealthSessionDelta((d) => Math.max(-40, d - 10))
@@ -1451,27 +1840,45 @@ export default function LifeRpgDashboard() {
         data.profile.current_xp,
         xpGain,
       )
-      const updatedProfile = applyLiquidityDelta(data.profile, account, payload.amountUsd)
+      const deltaLiquidity =
+        payload.currency === 'ARS' ? payload.originalAmount : payload.amountUsd
+      const updatedProfile = applyLiquidityDelta(
+        data.profile,
+        account,
+        deltaLiquidity,
+        payload.currency,
+      )
       const source = payload.label.trim() || 'Ingreso registrado'
-      const accLabel = account === 'bank' ? 'Banco' : 'Efectivo'
+      const accLabel = `${account === 'bank' ? 'Banco' : 'Efectivo'} ${payload.currency}`
       const txType: TransactionType =
         payload.txCategory === 'fixed'
           ? 'income_fixed'
           : payload.txCategory === 'variable'
             ? 'income_variable'
             : 'extra_income'
-      const txDesc = `+${formatUsd(payload.amountUsd)}${currencyNote} Ingreso (${accLabel}) · ${source} (+${xpGain} experiencia)`
+      const displayAmount =
+        payload.currency === 'ARS'
+          ? formatCurrencyAmount(payload.originalAmount, 'ARS')
+          : formatUsd(payload.amountUsd)
+      const txDesc =
+        payload.currency === 'ARS'
+          ? `+${displayAmount}${payload.amountUsd > 0 ? ` (~${formatUsd(payload.amountUsd)})` : ''} Ingreso (${accLabel}) · ${source} (+${xpGain} experiencia)`
+          : `+${formatUsd(payload.amountUsd)} Ingreso (${accLabel}) · ${source} (+${xpGain} experiencia)`
       const newTx = appendLocalTx(txType, payload.amountUsd, txDesc, {
         currency: payload.currency,
         original_amount: payload.originalAmount,
         payment_source: account,
         project_id: payload.projectId ?? null,
+        job_id: payload.jobId ?? null,
       })
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
+        bankBalanceArs: updatedProfile.bank_balance_ars,
+        cashBalanceArs: updatedProfile.cash_balance_ars,
         bankBalanceUsd: updatedProfile.bank_balance_usd,
         cashBalanceUsd: updatedProfile.cash_balance_usd,
+        usdArsRate: updatedProfile.usd_ars_rate,
       })
 
       setData((prev) => ({
@@ -1498,11 +1905,11 @@ export default function LifeRpgDashboard() {
 
       triggerEventFeedback(
         leveledUp ? 'levelUp' : 'positive',
-        `+${formatUsd(payload.amountUsd)} · +${xpGain} exp.`,
+        `+${displayAmount} · +${xpGain} exp.`,
       )
       showToast({
         tone: leveledUp ? 'levelUp' : 'income',
-        title: `Ingreso registrado: +${formatUsd(payload.amountUsd)}`,
+        title: `Ingreso registrado: +${displayAmount}`,
         subtitle: `${source} (${accLabel}) · +${xpGain} experiencia`,
       })
 
@@ -1517,6 +1924,8 @@ export default function LifeRpgDashboard() {
             txType,
             nextLevel,
             nextXp,
+            bankBalanceArs: updatedProfile.bank_balance_ars ?? null,
+            cashBalanceArs: updatedProfile.cash_balance_ars ?? null,
             bankBalanceUsd: updatedProfile.bank_balance_usd ?? null,
             cashBalanceUsd: updatedProfile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
@@ -1526,6 +1935,7 @@ export default function LifeRpgDashboard() {
             currency: payload.currency,
             originalAmount: payload.originalAmount,
             projectId: payload.projectId ?? null,
+            jobId: payload.jobId ?? null,
             clientTxId,
           })
         } catch (err) {
@@ -1541,24 +1951,31 @@ export default function LifeRpgDashboard() {
     if (mode === 'expense') {
       const source = payload.expenseSource ?? 'bank'
       const reason = payload.label.trim() || 'Gasto cotidiano'
-      const impact = Math.min(18, Math.max(5, Math.round(payload.amountUsd / 3)))
+      const impact = Math.min(18, Math.max(5, Math.round(Math.max(payload.amountUsd, 15) / 3)))
       const acc = applyExpenseAccounting({
         profile: data.profile,
         debts: data.debts,
         amountUsd: payload.amountUsd,
         source,
         cardDebtId: payload.cardDebtId,
+        currency: payload.currency,
+        originalAmount: payload.originalAmount,
       })
       const targetCard = acc.usedCard
         ? acc.debts.find((d) => d.id === payload.cardDebtId)
         : undefined
       const sourceLabel = acc.usedCard
         ? `Tarjeta: ${targetCard?.name ?? 'Crédito'}`
-        : source === 'cash'
-          ? 'Efectivo'
-          : 'Banco'
+        : `${source === 'cash' ? 'Efectivo' : 'Banco'} ${payload.currency}`
       const txType: TransactionType = acc.usedCard ? 'card_expense' : 'ant_expense'
-      const txDesc = `-${formatUsd(payload.amountUsd)}${currencyNote} Gasto (${sourceLabel}) · ${reason}`
+      const displayExpense =
+        payload.currency === 'ARS'
+          ? formatCurrencyAmount(payload.originalAmount, 'ARS')
+          : formatUsd(payload.amountUsd)
+      const txDesc =
+        payload.currency === 'ARS'
+          ? `-${displayExpense}${payload.amountUsd > 0 ? ` (~${formatUsd(payload.amountUsd)})` : ''} Gasto (${sourceLabel}) · ${reason}`
+          : `-${formatUsd(payload.amountUsd)} Gasto (${sourceLabel}) · ${reason}`
       const newTx = appendLocalTx(txType, payload.amountUsd, txDesc, {
         currency: payload.currency,
         original_amount: payload.originalAmount,
@@ -1567,8 +1984,11 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, acc.debts, nextMonthly, {
+        bankBalanceArs: acc.profile.bank_balance_ars,
+        cashBalanceArs: acc.profile.cash_balance_ars,
         bankBalanceUsd: acc.profile.bank_balance_usd,
         cashBalanceUsd: acc.profile.cash_balance_usd,
+        usdArsRate: acc.profile.usd_ars_rate,
       })
 
       setHealthSessionDelta((d) => Math.max(-40, d - impact))
@@ -1590,10 +2010,10 @@ export default function LifeRpgDashboard() {
         ),
       }))
 
-      triggerEventFeedback('warning', `-${formatUsd(payload.amountUsd)} · -${impact} salud`)
+      triggerEventFeedback('warning', `-${displayExpense} · -${impact} salud`)
       showToast({
         tone: 'warning',
-        title: `Gasto registrado: -${formatUsd(payload.amountUsd)}`,
+        title: `Gasto registrado: -${displayExpense}`,
         subtitle: `${reason} (${sourceLabel})`,
       })
 
@@ -1608,6 +2028,8 @@ export default function LifeRpgDashboard() {
             cardNextTotal: acc.usedCard ? targetCard?.total_amount : undefined,
             amountUsd: payload.amountUsd,
             txType,
+            bankBalanceArs: acc.profile.bank_balance_ars ?? null,
+            cashBalanceArs: acc.profile.cash_balance_ars ?? null,
             bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
             cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
@@ -1628,6 +2050,49 @@ export default function LifeRpgDashboard() {
     }
   }
 
+  // 5B. REORDENAMIENTO MANUAL DE PRIORIDAD DE DEUDAS (cero impacto en caja, patrimonio, XP o historial)
+  const commitDebtPriorityChange = async (
+    nextDebts: DebtRow[],
+    orderedActiveIds: string[],
+  ) => {
+    markSandboxDirty()
+    const previousDebts = data.debts
+    setData((prev) => ({
+      ...prev,
+      debts: nextDebts,
+    }))
+
+    if (canPersistToDb) {
+      setSyncing(true)
+      setSyncError(null)
+      try {
+        await persistDebtPriorityOrder(activeUserId, orderedActiveIds)
+      } catch (err) {
+        console.error('Error guardando prioridad de deudas:', err)
+        setData((prev) => ({ ...prev, debts: previousDebts }))
+        setSyncError('No se pudo guardar el orden de prioridad de deudas. Se restauró el orden anterior.')
+      } finally {
+        setSyncing(false)
+      }
+    }
+  }
+
+  const handleMoveDebtPriority = (debtId: string, delta: -1 | 1) => {
+    const result = moveActiveDebtByOffset(data.debts, debtId, delta)
+    if (!result.moved) return
+    void commitDebtPriorityChange(result.nextDebts, result.orderedActiveIds)
+  }
+
+  const handleDropDebtPriority = (targetDebtId: string) => {
+    const sourceId = draggingDebtId
+    setDraggingDebtId(null)
+    setDragOverDebtId(null)
+    if (!sourceId || sourceId === targetDebtId) return
+    const result = reorderActiveDebts(data.debts, sourceId, targetDebtId)
+    if (!result.moved) return
+    void commitDebtPriorityChange(result.nextDebts, result.orderedActiveIds)
+  }
+
   // 6. EDICIÓN Y BAJA DE ACTIVOS
   const handleUpdateAssetValue = async (assetId: string, newValue: number) => {
     markSandboxDirty()
@@ -1641,8 +2106,11 @@ export default function LifeRpgDashboard() {
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
+      bankBalanceArs: rawBankArs,
+      cashBalanceArs: rawCashArs,
       bankBalanceUsd: rawBankUsd,
       cashBalanceUsd: rawCashUsd,
+      usdArsRate: rawUsdArsRate,
     })
 
     setData((prev) => ({
@@ -1699,8 +2167,11 @@ export default function LifeRpgDashboard() {
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
+      bankBalanceArs: rawBankArs,
+      cashBalanceArs: rawCashArs,
       bankBalanceUsd: rawBankUsd,
       cashBalanceUsd: rawCashUsd,
+      usdArsRate: rawUsdArsRate,
     })
 
     setData((prev) => ({
@@ -1825,11 +2296,32 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  if (strictAuthEnabled && !isSandbox && authBlockReason) {
+  if (isSandbox && previewTerminalOpen) {
     return (
-      <AuthGatePanel
-        reason={authBlockReason}
-        onSignedIn={() => setAuthRefreshNonce((n) => n + 1)}
+      <SecretAccessTerminal
+        previewMode
+        onAccessGranted={() => setPreviewTerminalOpen(false)}
+        onExitPreview={() => setPreviewTerminalOpen(false)}
+      />
+    )
+  }
+
+  if (strictAuthEnabled && !isSandbox && initialLoading && !authenticatedOwnerId) {
+    return (
+      <div className="fixed inset-0 z-50 flex min-h-screen flex-col items-center justify-center bg-[#05070c] px-4 text-slate-100">
+        <div className="flex items-center gap-3 rounded-xl border border-[#00e5ff]/30 bg-[#080c14]/90 px-5 py-3.5 font-mono-num text-xs tracking-[0.18em] text-[#00e5ff]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>DEBT SLAYER // VERIFICANDO SESIÓN PRIVADA...</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (strictAuthEnabled && !isSandbox && (authBlockReason || !authenticatedOwnerId)) {
+    return (
+      <SecretAccessTerminal
+        reason={authBlockReason ?? 'unauthenticated'}
+        onAccessGranted={handleTerminalAccessGranted}
       />
     )
   }
@@ -1837,10 +2329,12 @@ export default function LifeRpgDashboard() {
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#0f1115] text-slate-100">
       <TopBar
-        availableMoney={metrics.availableMoney}
+        availableMoneyArs={metrics.totalLiquidityArs}
+        availableMoneyUsd={metrics.totalLiquidityUsd}
+        hasArsLiquidity={metrics.hasArsLiquidityRegistered}
+        hasUsdLiquidity={metrics.hasUsdLiquidityRegistered}
         totalDebt={metrics.totalDebt}
         netWorth={metrics.netWorth}
-        hasAvailableMoney={metrics.hasLiquidityRegistered}
         hasDebts={metrics.hasDebtsRegistered}
         hasNetWorth={metrics.hasFinancialData}
         syncing={syncing}
@@ -1863,6 +2357,13 @@ export default function LifeRpgDashboard() {
               Entorno de Preview aislado · Partida vacía de prueba · Ninguna acción modifica tu base
               de producción.
             </span>
+            <button
+              type="button"
+              onClick={() => setPreviewTerminalOpen(true)}
+              className="cursor-pointer rounded border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-2 py-0.5 text-[10px] font-semibold text-[#00e5ff] transition hover:border-[#00e5ff]/80 hover:bg-[#00e5ff]/20"
+            >
+              Probar terminal de acceso
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1978,7 +2479,17 @@ export default function LifeRpgDashboard() {
           eventFeedback={eventFeedback}
         />
 
-        {/* 3. INGRESOS FRECUENTES, PROYECTOS, GASTOS VARIABLES Y GASTOS FIJOS */}
+        {/* 3A. TRABAJOS ACTUALES (INDEPENDIENTE Y UBICADO ANTES DE PROYECTOS) */}
+        <JobsPanel
+          jobs={data.jobs}
+          transactions={data.transactions}
+          onSaveJob={handleSaveJob}
+          onToggleJobStatus={handleToggleJobStatus}
+          onDeleteJob={handleDeleteJob}
+          onRecordJobPayment={handleRecordJobPayment}
+        />
+
+        {/* 3B. INGRESOS FRECUENTES, PROYECTOS, GASTOS VARIABLES Y GASTOS FIJOS */}
         <CashFlowDeck
           totalIncome={metrics.monthlyIncome}
           totalExpenses={metrics.monthlyExpenses}
@@ -2033,7 +2544,8 @@ export default function LifeRpgDashboard() {
                     </span>
                   </div>
                   <p className="font-mono-num text-[11px] text-slate-400">
-                    Deudas personales, tarjetas y préstamos · Cada pago descuenta caja y reduce saldo
+                    Ordená manualmente por prioridad (#1 primero) arrastrando o con las flechas ·
+                    Cada pago descuenta caja y reduce saldo
                   </p>
                 </div>
               </div>
@@ -2064,18 +2576,55 @@ export default function LifeRpgDashboard() {
                 </button>
               </div>
             ) : (
-              <div className="space-y-3.5">
-                {orderedDebts.map((debt) => (
-                  <DebtCard
-                    key={debt.id}
-                    debt={debt}
-                    onPayDebt={(target) => setSelectedDebt(target)}
-                    onIncreaseDebt={(target) =>
-                      setQuickModal({ mode: 'debt-increase', targetDebt: target })
-                    }
-                    paymentEffect={paymentEffect}
-                  />
-                ))}
+              <div className="space-y-4">
+                {activeDebts.length > 0 && (
+                  <div data-testid="active-debts-list" className="space-y-3.5">
+                    {activeDebts.map((debt, index) => (
+                      <DebtCard
+                        key={debt.id}
+                        debt={debt}
+                        priorityIndex={index}
+                        totalActiveCount={activeDebts.length}
+                        isDragging={draggingDebtId === debt.id}
+                        isDragTarget={dragOverDebtId === debt.id && draggingDebtId !== debt.id}
+                        onMoveUp={(id) => handleMoveDebtPriority(id, -1)}
+                        onMoveDown={(id) => handleMoveDebtPriority(id, 1)}
+                        onDragStartDebt={(id) => setDraggingDebtId(id)}
+                        onDragOverDebt={(id) => setDragOverDebtId(id)}
+                        onDropDebt={handleDropDebtPriority}
+                        onDragEndDebt={() => {
+                          setDraggingDebtId(null)
+                          setDragOverDebtId(null)
+                        }}
+                        onPayDebt={(target) => setSelectedDebt(target)}
+                        onIncreaseDebt={(target) =>
+                          setQuickModal({ mode: 'debt-increase', targetDebt: target })
+                        }
+                        paymentEffect={paymentEffect}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {paidDebts.length > 0 && (
+                  <div data-testid="paid-debts-list" className="space-y-3 pt-1">
+                    <div className="flex items-center gap-2 font-mono-num text-[11px] uppercase tracking-wider text-slate-500">
+                      <span>Deudas canceladas ({paidDebts.length})</span>
+                      <span className="h-px flex-1 bg-white/[0.06]" />
+                    </div>
+                    {paidDebts.map((debt) => (
+                      <DebtCard
+                        key={debt.id}
+                        debt={debt}
+                        onPayDebt={(target) => setSelectedDebt(target)}
+                        onIncreaseDebt={(target) =>
+                          setQuickModal({ mode: 'debt-increase', targetDebt: target })
+                        }
+                        paymentEffect={paymentEffect}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -2117,6 +2666,8 @@ export default function LifeRpgDashboard() {
 
       <InitialSetupModal
         open={initialSetupOpen}
+        initialBankArs={rawBankArs}
+        initialCashArs={rawCashArs}
         initialBankUsd={rawBankUsd}
         initialCashUsd={rawCashUsd}
         initialRate={rawUsdArsRate}
@@ -2126,8 +2677,11 @@ export default function LifeRpgDashboard() {
 
       <PayDebtModal
         debt={selectedDebt}
+        bankBalanceArs={rawBankArs}
+        cashBalanceArs={rawCashArs}
         bankBalanceUsd={rawBankUsd}
         cashBalanceUsd={rawCashUsd}
+        usdArsRate={rawUsdArsRate}
         onClose={() => setSelectedDebt(null)}
         onConfirm={handleConfirmDebtPayment}
       />

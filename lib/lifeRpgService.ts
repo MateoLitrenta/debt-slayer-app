@@ -1,4 +1,16 @@
-import { getSupabaseClient, isIsolatedPreviewMode } from '@/utils/supabase/client'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { isStrictSupabaseAuthEnabled } from '@/lib/authGuard'
+import {
+  clearInMemoryAccessSession,
+  getInMemoryAccessSession,
+  getSupabaseClient,
+  isAccessSessionFresh,
+  isIsolatedPreviewMode,
+  refreshAccessTokenFromServer,
+  setInMemoryAccessSession,
+} from '@/utils/supabase/client'
+
+export { clearInMemoryAccessSession, setInMemoryAccessSession }
 import type {
   AssetRow,
   CurrencyCode,
@@ -9,11 +21,14 @@ import type {
   ExpenseTemplateRow,
   FinancialSnapshotRow,
   IncomeSourceRow,
+  JobEmploymentType,
+  JobStatus,
   PhysicalStatsRow,
   ProfileRow,
   RecurrenceFrequency,
   TransactionRow,
   TransactionType,
+  UserJobRow,
   UserProjectRow,
 } from '@/types/database'
 import {
@@ -21,6 +36,8 @@ import {
   computeLifeMetrics,
   getBuenosAiresDateIso,
   getBuenosAiresYearMonth,
+  isDebtActive,
+  sortActiveDebtsByPriority,
 } from '@/lib/rpgLogic'
 
 function toNullableNumber(value: unknown): number | null {
@@ -29,13 +46,57 @@ function toNullableNumber(value: unknown): number | null {
   return Number.isFinite(num) ? num : null
 }
 
-function getAuthorizedProductionClient() {
+export class AuthSessionExpiredError extends Error {
+  readonly code = 'AUTH_SESSION_EXPIRED'
+
+  constructor(message = 'Sesión privada expirada o no autorizada. Volvé a autenticarte en la terminal.') {
+    super(message)
+    this.name = 'AuthSessionExpiredError'
+  }
+}
+
+export function isAuthSessionExpiredError(err: unknown): boolean {
+  if (err instanceof AuthSessionExpiredError) return true
+  if (err instanceof Error && err.message === 'AUTH_SESSION_EXPIRED') return true
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    return (err as { code?: unknown }).code === 'AUTH_SESSION_EXPIRED'
+  }
+  return false
+}
+
+/**
+ * Devuelve un cliente Supabase autorizado para producción.
+ * - En Preview/Sandbox devuelve `null` (bloqueo total de escrituras/lecturas a producción).
+ * - Cuando `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`, garantiza que TODA operación financiera
+ *   ejecute con un JWT vigente en memoria del propietario autenticado (`auth.uid()` + `debt_slayer_owner`),
+ *   renovándolo automáticamente vía `/api/auth/session` (cookie HttpOnly, sin exponer refreshToken)
+ *   o lanzando `AuthSessionExpiredError` si la sesión fue revocada. Jamás cae en `anon`.
+ */
+export async function getAuthorizedProductionClient(): Promise<SupabaseClient | null> {
   if (isIsolatedPreviewMode()) return null
-  return getSupabaseClient()
+  const supabaseClient = getSupabaseClient()
+  if (!supabaseClient) return null
+
+  if (!isStrictSupabaseAuthEnabled()) {
+    return supabaseClient
+  }
+
+  const currentSession = getInMemoryAccessSession()
+  if (isAccessSessionFresh(currentSession)) {
+    return supabaseClient
+  }
+
+  const refreshed = await refreshAccessTokenFromServer()
+  if (refreshed?.accessToken) {
+    return supabaseClient
+  }
+
+  clearInMemoryAccessSession(true)
+  throw new AuthSessionExpiredError()
 }
 
 export async function fetchSupabaseDashboard(userId: string): Promise<DashboardSnapshot> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) throw new Error('Supabase no configurado o modo Preview aislado')
 
   // Inicio del mes calendario actual en horario de Buenos Aires (UTC-3) para flujo mensual SIN límite de 80 filas
@@ -52,6 +113,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     snapshotsRes,
     incomeSourcesRes,
     projectsRes,
+    jobsRes,
     expenseTemplatesRes,
     customHabitsRes,
   ] = await Promise.all([
@@ -60,7 +122,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       .from('debts')
       .select('*')
       .eq('user_id', userId)
-      .order('total_amount', { ascending: false }),
+      .order('created_at', { ascending: true }),
     client
       .from('assets')
       .select('*')
@@ -91,6 +153,11 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       .order('created_at', { ascending: false }),
     client
       .from('user_projects')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+    client
+      .from('user_jobs')
       .select('*')
       .eq('user_id', userId)
       .order('created_at', { ascending: false }),
@@ -150,6 +217,8 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     net_worth: toNullableNumber(profile.net_worth),
     bank_balance_usd: toNullableNumber(profile.bank_balance_usd),
     cash_balance_usd: toNullableNumber(profile.cash_balance_usd),
+    bank_balance_ars: toNullableNumber(profile.bank_balance_ars),
+    cash_balance_ars: toNullableNumber(profile.cash_balance_ars),
     usd_ars_rate: toNullableNumber(profile.usd_ars_rate),
   }
 
@@ -170,7 +239,10 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
         sportclub_sessions_week: null,
       }
 
-  const debts = (debtsRes.data ?? []) as DebtRow[]
+  const rawDebts = (debtsRes.data ?? []) as DebtRow[]
+  const sortedActiveDebts = sortActiveDebtsByPriority(rawDebts)
+  const paidDebts = rawDebts.filter((d) => !isDebtActive(d))
+  const debts = [...sortedActiveDebts, ...paidDebts]
   const assets = (assetsRes.data ?? []) as AssetRow[]
   const transactions = (recentTxRes.data ?? []) as TransactionRow[]
   const monthlyTransactions = (monthTxRes.data ?? transactions) as TransactionRow[]
@@ -180,6 +252,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     ? []
     : ((incomeSourcesRes.data ?? []) as IncomeSourceRow[])
   const projects = projectsRes.error ? [] : ((projectsRes.data ?? []) as UserProjectRow[])
+  const jobs = jobsRes.error ? [] : ((jobsRes.data ?? []) as UserJobRow[])
   const expenseTemplates = expenseTemplatesRes.error
     ? []
     : ((expenseTemplatesRes.data ?? []) as ExpenseTemplateRow[])
@@ -188,8 +261,11 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     : ((customHabitsRes.data ?? []) as CustomHabitRow[])
 
   const metrics = computeLifeMetrics(assets, debts, monthlyTransactions, {
+    bankBalanceArs: normalizedProfile.bank_balance_ars,
+    cashBalanceArs: normalizedProfile.cash_balance_ars,
     bankBalanceUsd: normalizedProfile.bank_balance_usd,
     cashBalanceUsd: normalizedProfile.cash_balance_usd,
+    usdArsRate: normalizedProfile.usd_ars_rate,
   })
 
   return {
@@ -215,6 +291,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     ),
     incomeSources,
     projects,
+    jobs,
     expenseTemplates,
     customHabits,
   }
@@ -225,11 +302,18 @@ export async function syncProfileProgress(
   patch: Partial<
     Pick<
       ProfileRow,
-      'current_level' | 'current_xp' | 'net_worth' | 'bank_balance_usd' | 'cash_balance_usd' | 'usd_ars_rate'
+      | 'current_level'
+      | 'current_xp'
+      | 'net_worth'
+      | 'bank_balance_usd'
+      | 'cash_balance_usd'
+      | 'bank_balance_ars'
+      | 'cash_balance_ars'
+      | 'usd_ars_rate'
     >
   >,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('profiles').update(patch).eq('id', userId)
   if (error) {
@@ -253,7 +337,7 @@ export async function upsertDailyFinancialSnapshot(
     netWorthUsd: number
   },
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const snapshotDate = getBuenosAiresDateIso(new Date())
   const { error } = await client.from('financial_snapshots').upsert(
@@ -284,7 +368,7 @@ export async function insertTransactionRow(
     payment_source?: string
   },
 ): Promise<TransactionRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const fullRow = {
     user_id: userId,
@@ -317,7 +401,7 @@ export async function updateDebtRow(
   debtId: string,
   patch: Partial<Pick<DebtRow, 'paid_amount' | 'total_amount' | 'is_active'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('debts').update(patch).eq('id', debtId)
   if (error) throw error
@@ -333,7 +417,7 @@ export async function insertDebtRow(
     original_amount?: number
   },
 ): Promise<DebtRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('debts')
@@ -377,7 +461,7 @@ export async function insertAssetRow(
     original_amount?: number
   },
 ): Promise<AssetRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('assets')
@@ -409,7 +493,7 @@ export async function insertAssetRow(
 }
 
 export async function updateAssetRow(assetId: string, valueAmount: number) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client
     .from('assets')
@@ -419,7 +503,7 @@ export async function updateAssetRow(assetId: string, valueAmount: number) {
 }
 
 export async function deleteAssetRow(assetId: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('assets').delete().eq('id', assetId)
   if (error) throw error
@@ -445,6 +529,8 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
 export async function persistInitialBalancesAtomic(
   userId: string,
   payload: {
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     usdArsRate: number | null
@@ -455,10 +541,32 @@ export async function persistInitialBalancesAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_set_initial_balances_v2', {
+    p_user_id: userId,
+    p_bank_ars: payload.bankBalanceArs,
+    p_cash_ars: payload.cashBalanceArs,
+    p_bank_usd: payload.bankBalanceUsd,
+    p_cash_usd: payload.cashBalanceUsd,
+    p_usd_ars_rate: payload.usdArsRate,
+    p_total_assets: payload.totalAssets,
+    p_total_debt: payload.totalDebt,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
+  // Fallback a RPC v1 (002a) si 005 aún no fue aplicada en la base remota
   const { data, error } = await client.rpc('mvp_set_initial_balances', {
     p_user_id: userId,
     p_bank_usd: payload.bankBalanceUsd,
@@ -480,9 +588,10 @@ export async function persistInitialBalancesAtomic(
   const liquidityTotal =
     Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
 
-  // Fallback solo si 002a aún no fue aplicada en la base remota
   await Promise.all([
     syncProfileProgress(userId, {
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       usd_ars_rate: payload.usdArsRate,
@@ -512,6 +621,8 @@ export async function persistIncomeAtomic(
     txType: TransactionType
     nextLevel: number
     nextXp: number
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -521,13 +632,39 @@ export async function persistIncomeAtomic(
     currency: CurrencyCode
     originalAmount: number
     projectId?: string | null
+    jobId?: string | null
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_record_income_v2', {
+    p_user_id: userId,
+    p_account: payload.account,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_amount_usd: payload.amountUsd,
+    p_tx_type: payload.txType,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_total_assets: payload.totalAssets,
+    p_total_debt: payload.totalDebt,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_project_id: payload.projectId ?? null,
+    p_job_id: payload.jobId ?? null,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_income', {
     p_user_id: userId,
     p_account: payload.account,
@@ -571,6 +708,8 @@ export async function persistIncomeAtomic(
     syncProfileProgress(userId, {
       current_level: payload.nextLevel,
       current_xp: payload.nextXp,
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,
@@ -593,6 +732,8 @@ export async function persistExpenseAtomic(
     cardNextTotal?: number
     amountUsd: number
     txType: TransactionType
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -604,10 +745,31 @@ export async function persistExpenseAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_record_expense_v2', {
+    p_user_id: userId,
+    p_source: payload.source,
+    p_card_debt_id: payload.cardDebtId ?? null,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_amount_usd: payload.amountUsd,
+    p_tx_type: payload.txType,
+    p_total_assets: payload.totalAssets,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_expense', {
     p_user_id: userId,
     p_source: payload.source,
@@ -641,6 +803,8 @@ export async function persistExpenseAtomic(
       payment_source: payload.source,
     }),
     syncProfileProgress(userId, {
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,
@@ -664,11 +828,15 @@ export async function persistDebtPaymentAtomic(
   payload: {
     debtId: string
     source: 'bank' | 'cash' | 'external'
+    paymentCurrency: CurrencyCode
+    sourceDebitAmount: number
     amountUsd: number
     nextPaidAmount: number
     debtIsActive: boolean
     nextLevel: number
     nextXp: number
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -678,10 +846,32 @@ export async function persistDebtPaymentAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_record_debt_payment_v2', {
+    p_user_id: userId,
+    p_debt_id: payload.debtId,
+    p_source: payload.source,
+    p_payment_currency: payload.paymentCurrency,
+    p_source_debit_amount: payload.sourceDebitAmount,
+    p_amount_usd: payload.amountUsd,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_total_assets: payload.totalAssets,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_debt_payment', {
     p_user_id: userId,
     p_debt_id: payload.debtId,
@@ -712,6 +902,8 @@ export async function persistDebtPaymentAtomic(
     syncProfileProgress(userId, {
       current_level: payload.nextLevel,
       current_xp: payload.nextXp,
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,
@@ -720,8 +912,8 @@ export async function persistDebtPaymentAtomic(
       type: 'debt_attack',
       amount: payload.amountUsd,
       description: payload.description,
-      currency: 'USD',
-      original_amount: payload.amountUsd,
+      currency: payload.paymentCurrency,
+      original_amount: payload.sourceDebitAmount,
       payment_source: payload.source,
     }),
     upsertDailyFinancialSnapshot(userId, {
@@ -745,6 +937,8 @@ export async function persistAssetAdditionAtomic(
     funding: 'initial' | 'bank' | 'cash'
     nextLevel: number
     nextXp: number
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -754,10 +948,31 @@ export async function persistAssetAdditionAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean; assetId?: string }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  const v2 = await client.rpc('mvp_record_asset_addition_v2', {
+    p_user_id: userId,
+    p_name: payload.name,
+    p_value_usd: payload.valueUsd,
+    p_category: payload.category,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_funding: payload.funding,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean; asset_id?: string } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate), assetId: res?.asset_id }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_asset_addition', {
     p_user_id: userId,
     p_name: payload.name,
@@ -793,6 +1008,8 @@ export async function persistAssetAdditionAtomic(
     syncProfileProgress(userId, {
       current_level: payload.nextLevel,
       current_xp: payload.nextXp,
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,
@@ -833,7 +1050,7 @@ export async function persistDebtCreationAtomic(
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean; debtId?: string }> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
@@ -885,12 +1102,52 @@ export async function persistDebtCreationAtomic(
   return { atomic: false, duplicate: false, debtId: inserted?.id }
 }
 
+/**
+ * Persiste el orden manual de prioridad de deudas activas de forma atómica (sin duplicados ni huecos).
+ * Jamás modifica montos, saldos de caja, patrimonio ni transacciones.
+ */
+export async function persistDebtPriorityOrder(
+  userId: string,
+  orderedActiveIds: string[],
+): Promise<{ atomic: boolean }> {
+  const client = await getAuthorizedProductionClient()
+  if (!client || orderedActiveIds.length === 0) return { atomic: false }
+
+  const { error } = await client.rpc('mvp_reorder_debts', {
+    p_user_id: userId,
+    p_debt_ids: orderedActiveIds,
+  })
+
+  if (!error) return { atomic: true }
+  if (!isMissingRpcError(error)) throw error
+
+  // Fallback si la migración 005 todavía no fue aplicada en la base remota
+  const updates = orderedActiveIds.map((debtId, idx) =>
+    client
+      .from('debts')
+      .update({ priority_order: idx + 1 })
+      .eq('id', debtId)
+      .eq('user_id', userId),
+  )
+  const results = await Promise.all(updates)
+  const firstErr = results.find((r) => r.error)?.error
+  if (firstErr) {
+    const code = (firstErr as { code?: string }).code ?? ''
+    if (code === '42703' || code === 'PGRST204') {
+      // Columna priority_order aún no creada en producción (propuesta 005 pendiente de autorización)
+      return { atomic: false }
+    }
+    throw firstErr
+  }
+  return { atomic: false }
+}
+
 export async function updatePhysicalStatsRow(
   physicalId: string,
   patch: Partial<Pick<PhysicalStatsRow, 'weight_kg' | 'target_weight_kg' | 'sportclub_sessions_week'>>,
   userId?: string,
 ): Promise<string | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return physicalId || null
 
   if (physicalId) {
@@ -928,7 +1185,7 @@ export async function insertIncomeSourceRow(
     notes?: string | null
   },
 ): Promise<IncomeSourceRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('income_sources')
@@ -943,14 +1200,14 @@ export async function updateIncomeSourceRow(
   id: string,
   patch: Partial<Pick<IncomeSourceRow, 'name' | 'amount' | 'currency' | 'frequency' | 'notes'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('income_sources').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteIncomeSourceRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('income_sources').delete().eq('id', id)
   if (error) throw error
@@ -960,7 +1217,7 @@ export async function insertUserProjectRow(
   userId: string,
   payload: { name: string; description?: string | null },
 ): Promise<UserProjectRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('user_projects')
@@ -975,14 +1232,14 @@ export async function updateUserProjectRow(
   id: string,
   patch: Partial<Pick<UserProjectRow, 'name' | 'description' | 'status'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('user_projects').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteUserProjectRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('user_projects').delete().eq('id', id)
   if (error) throw error
@@ -1000,7 +1257,7 @@ export async function insertExpenseTemplateRow(
     category?: string | null
   },
 ): Promise<ExpenseTemplateRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('expense_templates')
@@ -1017,14 +1274,14 @@ export async function updateExpenseTemplateRow(
     Pick<ExpenseTemplateRow, 'name' | 'amount' | 'currency' | 'frequency' | 'due_day' | 'category'>
   >,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('expense_templates').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteExpenseTemplateRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('expense_templates').delete().eq('id', id)
   if (error) throw error
@@ -1034,7 +1291,7 @@ export async function insertCustomHabitRow(
   userId: string,
   payload: { name: string; counts_as_workout: boolean; xp_reward: number },
 ): Promise<CustomHabitRow | null> {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return null
   const { data, error } = await client
     .from('custom_habits')
@@ -1049,15 +1306,84 @@ export async function updateCustomHabitRow(
   id: string,
   patch: Partial<Pick<CustomHabitRow, 'name' | 'counts_as_workout' | 'xp_reward'>>,
 ) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('custom_habits').update(patch).eq('id', id)
   if (error) throw error
 }
 
 export async function deleteCustomHabitRow(id: string) {
-  const client = getAuthorizedProductionClient()
+  const client = await getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('custom_habits').delete().eq('id', id)
+  if (error) throw error
+}
+
+export async function insertUserJobRow(
+  userId: string,
+  payload: {
+    employer: string
+    role_title: string
+    job_type: JobEmploymentType
+    expected_salary: number
+    currency: CurrencyCode
+    frequency: RecurrenceFrequency
+    pay_day?: number | null
+    start_date?: string | null
+    notes?: string | null
+    status?: JobStatus
+  },
+): Promise<UserJobRow | null> {
+  const client = await getAuthorizedProductionClient()
+  if (!client) return null
+  const { data, error } = await client
+    .from('user_jobs')
+    .insert({
+      user_id: userId,
+      employer: payload.employer,
+      role_title: payload.role_title,
+      job_type: payload.job_type,
+      expected_salary: payload.expected_salary,
+      currency: payload.currency,
+      frequency: payload.frequency,
+      pay_day: payload.pay_day ?? null,
+      start_date: payload.start_date ?? null,
+      notes: payload.notes ?? null,
+      status: payload.status ?? 'active',
+    })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data as UserJobRow
+}
+
+export async function updateUserJobRow(
+  id: string,
+  patch: Partial<
+    Pick<
+      UserJobRow,
+      | 'employer'
+      | 'role_title'
+      | 'job_type'
+      | 'expected_salary'
+      | 'currency'
+      | 'frequency'
+      | 'pay_day'
+      | 'start_date'
+      | 'notes'
+      | 'status'
+    >
+  >,
+) {
+  const client = await getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('user_jobs').update(patch).eq('id', id)
+  if (error) throw error
+}
+
+export async function deleteUserJobRow(id: string) {
+  const client = await getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('user_jobs').delete().eq('id', id)
   if (error) throw error
 }

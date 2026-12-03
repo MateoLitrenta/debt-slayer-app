@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Package, PlusCircle, Receipt, ShieldAlert, TrendingUp, X } from 'lucide-react'
-import { convertToUsd, formatUsd, hasRegisteredUsdArsRate } from '@/lib/rpgLogic'
+import { convertToUsd, formatArs, formatUsd, hasRegisteredUsdArsRate } from '@/lib/rpgLogic'
 import type {
   AssetFundingSource,
   CurrencyCode,
@@ -22,6 +22,9 @@ export interface QuickEventPrefill {
   currency?: CurrencyCode
   projectId?: string
   projectName?: string
+  jobId?: string
+  jobName?: string
+  duplicateWarning?: string
   txCategory?: 'fixed' | 'variable'
 }
 
@@ -39,6 +42,7 @@ export interface QuickEventPayload {
   debtCategory?: DebtCategory
   isInitialDebt?: boolean
   projectId?: string | null
+  jobId?: string | null
   txCategory?: 'fixed' | 'variable'
 }
 
@@ -116,7 +120,10 @@ export default function QuickEventModal({
   if (!mode) return null
 
   const numericOriginal = Number(String(amount).replace(/[^\d]/g, '')) || 0
-  const needsRate = currency === 'ARS' && effectiveRate === null
+  const isPureArsLiquidityOp =
+    currency === 'ARS' &&
+    (mode === 'income' || (mode === 'expense' && expenseSource !== 'card'))
+  const needsRate = currency === 'ARS' && !isPureArsLiquidityOp && effectiveRate === null
   const amountUsd =
     currency === 'USD'
       ? convertToUsd(numericOriginal, 'USD')
@@ -190,8 +197,9 @@ export default function QuickEventModal({
 
   const Icon = config.icon
   const needsCardSelection = mode === 'expense' && expenseSource === 'card' && !cardDebtId
+  const hasValidAmount = isPureArsLiquidityOp ? numericOriginal > 0 : amountUsd > 0
   const isDisabled =
-    amountUsd <= 0 ||
+    !hasValidAmount ||
     needsRate ||
     ((mode === 'debt' || mode === 'asset') && !label.trim()) ||
     needsCardSelection
@@ -213,6 +221,7 @@ export default function QuickEventModal({
       debtCategory,
       isInitialDebt,
       projectId: prefill?.projectId ?? null,
+      jobId: prefill?.jobId ?? null,
       txCategory: prefill?.txCategory,
     })
   }
@@ -252,6 +261,18 @@ export default function QuickEventModal({
         {mode === 'income' && prefill?.projectName && (
           <div className="mt-3 rounded-xl border border-[#00e5ff]/25 bg-[#00e5ff]/[0.07] px-3 py-2 font-mono-num text-[11px] text-[#00e5ff]">
             Asociado al proyecto: <strong className="text-white">{prefill.projectName}</strong>
+          </div>
+        )}
+
+        {mode === 'income' && prefill?.jobName && (
+          <div className="mt-3 rounded-xl border border-[#00ff9d]/25 bg-[#00ff9d]/[0.07] px-3 py-2 font-mono-num text-[11px] text-[#00ff9d]">
+            Cobro asociado al trabajo: <strong className="text-white">{prefill.jobName}</strong>
+          </div>
+        )}
+
+        {mode === 'income' && prefill?.duplicateWarning && (
+          <div className="mt-2 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2 font-mono-num text-[11px] text-amber-200">
+            {prefill.duplicateWarning}
           </div>
         )}
 
@@ -492,7 +513,7 @@ export default function QuickEventModal({
               />
             </div>
 
-            {currency === 'ARS' && !hasSavedRate && (
+            {currency === 'ARS' && !hasSavedRate && !isPureArsLiquidityOp && (
               <div className="mt-2 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] p-2.5">
                 <label className="font-mono-num mb-1 block text-[10px] font-semibold text-amber-200">
                   Cotización USD/ARS sin registrar · Ingresá la cotización para convertir
@@ -513,7 +534,26 @@ export default function QuickEventModal({
               </div>
             )}
 
-            {currency === 'ARS' && numericOriginal > 0 && effectiveRate !== null && (
+            {isPureArsLiquidityOp && numericOriginal > 0 && (
+              <p className="mt-1.5 font-mono-num text-[11px] text-sky-300">
+                {mode === 'income'
+                  ? `Acredita ${formatArs(numericOriginal)} en ${liquidityAccount === 'bank' ? 'Banco ARS' : 'Efectivo ARS'} (no modifica USD).`
+                  : `Descuenta ${formatArs(numericOriginal)} de ${expenseSource === 'bank' ? 'Banco ARS' : 'Efectivo ARS'} (no modifica USD).`}
+                {effectiveRate !== null
+                  ? ` Equivalente: ${formatUsd(amountUsd)}.`
+                  : ' Equivalente USD pendiente de cotización.'}
+              </p>
+            )}
+
+            {currency === 'USD' && numericOriginal > 0 && (mode === 'income' || (mode === 'expense' && expenseSource !== 'card')) && (
+              <p className="mt-1.5 font-mono-num text-[11px] text-[#00ff9d]">
+                {mode === 'income'
+                  ? `Acredita ${formatUsd(amountUsd)} en ${liquidityAccount === 'bank' ? 'Banco USD' : 'Efectivo USD'} (no modifica ARS).`
+                  : `Descuenta ${formatUsd(amountUsd)} de ${expenseSource === 'bank' ? 'Banco USD' : 'Efectivo USD'} (no modifica ARS).`}
+              </p>
+            )}
+
+            {currency === 'ARS' && !isPureArsLiquidityOp && numericOriginal > 0 && effectiveRate !== null && (
               <p className="mt-1 font-mono-num text-[11px] text-[#00e5ff]">
                 Equivalente consolidado: <strong>{formatUsd(amountUsd)}</strong> (TC{' '}
                 {effectiveRate.toLocaleString('es-AR')} ARS/USD)

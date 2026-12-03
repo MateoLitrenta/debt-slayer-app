@@ -11,13 +11,15 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react'
-import { formatSignedUsd, formatUsd } from '@/lib/rpgLogic'
+import { formatArs, formatSignedUsd, formatUsd } from '@/lib/rpgLogic'
 
 interface TopBarProps {
-  availableMoney: number
+  availableMoneyArs: number
+  availableMoneyUsd: number
+  hasArsLiquidity: boolean
+  hasUsdLiquidity: boolean
   totalDebt: number
   netWorth: number
-  hasAvailableMoney: boolean
   hasDebts: boolean
   hasNetWorth: boolean
   syncing: boolean
@@ -32,10 +34,12 @@ interface TopBarProps {
 }
 
 export default function TopBar({
-  availableMoney,
+  availableMoneyArs,
+  availableMoneyUsd,
+  hasArsLiquidity,
+  hasUsdLiquidity,
   totalDebt,
   netWorth,
-  hasAvailableMoney,
   hasDebts,
   hasNetWorth,
   syncing,
@@ -109,18 +113,35 @@ export default function TopBar({
           <div className="h-4 w-px bg-white/10" />
           <div className="flex items-center gap-2">
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
-              DISPONIBLE
+              ARS
             </span>
             <span
               className={`font-mono-num text-sm font-semibold ${
-                !hasAvailableMoney
+                !hasArsLiquidity
                   ? 'text-slate-500'
-                  : availableMoney >= 0
-                    ? 'text-[#00e5ff]'
+                  : availableMoneyArs >= 0
+                    ? 'text-sky-300'
                     : 'text-orange-400'
               }`}
             >
-              {hasAvailableMoney ? formatSignedUsd(availableMoney) : 'Sin registrar'}
+              {hasArsLiquidity ? formatArs(availableMoneyArs) : 'Sin reg.'}
+            </span>
+          </div>
+          <div className="h-4 w-px bg-white/10" />
+          <div className="flex items-center gap-2">
+            <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
+              USD
+            </span>
+            <span
+              className={`font-mono-num text-sm font-semibold ${
+                !hasUsdLiquidity
+                  ? 'text-slate-500'
+                  : availableMoneyUsd >= 0
+                    ? 'text-[#00ff9d]'
+                    : 'text-orange-400'
+              }`}
+            >
+              {hasUsdLiquidity ? formatUsd(availableMoneyUsd) : 'Sin reg.'}
             </span>
           </div>
           <div className="h-4 w-px bg-white/10" />

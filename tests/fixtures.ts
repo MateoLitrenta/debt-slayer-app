@@ -170,6 +170,8 @@ export function createTestFinancialSnapshot(): DashboardSnapshot {
       net_worth: metrics.netWorth,
       bank_balance_usd: bankBalanceUsd,
       cash_balance_usd: cashBalanceUsd,
+      bank_balance_ars: null,
+      cash_balance_ars: null,
       usd_ars_rate: DEFAULT_USD_ARS_RATE,
     },
     assets,
@@ -192,6 +194,7 @@ export function createTestFinancialSnapshot(): DashboardSnapshot {
     }),
     incomeSources: [],
     projects: [],
+    jobs: [],
     expenseTemplates: [],
     customHabits: [],
   }

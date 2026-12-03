@@ -5,6 +5,8 @@ import ChichaStage from '@/components/chicha/ChichaStage'
 import type { ChichaState } from '@/components/chicha/types'
 import {
   LIFE_PHASES,
+  formatArs,
+  formatSignedArs,
   formatSignedUsd,
   formatUsd,
   getPlayerRank,
@@ -24,13 +26,26 @@ interface HeroSectionProps {
   metrics: {
     hasBankRegistered: boolean
     hasCashRegistered: boolean
+    hasBankArsRegistered: boolean
+    hasCashArsRegistered: boolean
+    hasArsLiquidityRegistered: boolean
+    hasBankUsdRegistered: boolean
+    hasCashUsdRegistered: boolean
+    hasUsdLiquidityRegistered: boolean
     hasLiquidityRegistered: boolean
+    hasValidRate: boolean
+    pendingRateForConsolidation: boolean
+    consolidatedLiquidityUsd: number | null
     hasAssetsRegistered: boolean
     hasDebtsRegistered: boolean
     hasMonthlyFlowRegistered: boolean
     hasFinancialData: boolean
+    bankBalanceArs: number
+    cashBalanceArs: number
+    totalLiquidityArs: number
     bankBalanceUsd: number
     cashBalanceUsd: number
+    totalLiquidityUsd: number
     totalLiquidity: number
     totalAssets: number
     totalIncome: number
@@ -68,21 +83,30 @@ export default function HeroSection({
   const safeXp = Math.max(0, Number(profile.current_xp) || 0)
   const xpPercent = Math.max(0, Math.min(100, Math.round((safeXp / xpToNext) * 100)))
   const {
-    hasBankRegistered,
-    hasCashRegistered,
+    hasBankArsRegistered,
+    hasCashArsRegistered,
+    hasArsLiquidityRegistered,
+    hasBankUsdRegistered,
+    hasCashUsdRegistered,
+    hasUsdLiquidityRegistered,
     hasLiquidityRegistered,
+    pendingRateForConsolidation,
+    consolidatedLiquidityUsd,
     hasAssetsRegistered,
     hasDebtsRegistered,
     hasMonthlyFlowRegistered,
     hasFinancialData,
     phase,
+    bankBalanceArs,
+    cashBalanceArs,
+    totalLiquidityArs,
     bankBalanceUsd,
     cashBalanceUsd,
+    totalLiquidityUsd,
     totalLiquidity,
     totalAssets,
     totalDebt,
     monthlyNetFlow,
-    availableMoney,
     netWorth,
     amountToNextPhase,
     nextPhaseName,
@@ -422,45 +446,128 @@ export default function HeroSection({
             )}
           </div>
 
-          {/* Dinero disponible real (Banco + Efectivo) */}
-          <div className="neu-inset space-y-2 rounded-xl px-3.5 py-3">
+          {/* Dinero disponible real — Pesos (ARS) y Dólares (USD) independientes */}
+          <div data-testid="liquidity-multicurrency-panel" className="neu-inset space-y-2.5 rounded-xl p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono-num flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+              <span className="font-mono-num flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
                 <Wallet className="h-3.5 w-3.5 text-[#00e5ff]" />
                 Dinero disponible
               </span>
-              <span
-                className={`font-mono-num text-sm font-bold ${
-                  !hasLiquidityRegistered
-                    ? 'text-slate-500'
-                    : availableMoney >= 0
-                      ? 'text-[#00e5ff]'
-                      : 'text-orange-400'
-                }`}
-              >
-                {hasLiquidityRegistered ? formatSignedUsd(availableMoney) : 'Sin registrar'}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.05] pt-1.5 font-mono-num text-[10px] text-slate-400">
-              <span>Banco: {hasBankRegistered ? formatUsd(bankBalanceUsd) : 'Sin registrar'}</span>
-              <span>
-                Efectivo: {hasCashRegistered ? formatUsd(cashBalanceUsd) : 'Sin registrar'}
-              </span>
               <button
                 type="button"
+                data-testid="open-initial-setup-btn"
                 onClick={onOpenInitialSetup}
-                className="cursor-pointer font-semibold text-[#00e5ff] hover:underline"
+                className="font-mono-num cursor-pointer rounded-md border border-[#00e5ff]/35 bg-[#00e5ff]/10 px-2 py-0.5 text-[10px] font-semibold text-[#00e5ff] transition hover:border-[#00e5ff]/75 hover:bg-[#00e5ff]/20"
               >
-                {hasLiquidityRegistered || hasRateRegistered ? 'Ajustar' : 'Cargar'}
+                {hasLiquidityRegistered || hasRateRegistered ? 'Ajustar saldos' : 'Cargar saldos'}
               </button>
             </div>
-            <div className="flex items-center justify-between border-t border-white/[0.04] pt-1.5 font-mono-num text-[10px] text-slate-500">
-              <span>Cotización USD/ARS</span>
-              <span className={hasRateRegistered ? 'text-slate-300' : 'text-slate-500'}>
-                {hasRateRegistered
-                  ? `ARS ${Math.round(Number(profile.usd_ars_rate)).toLocaleString('es-AR')}`
-                  : 'Sin registrar'}
-              </span>
+
+            {/* Bloque 1: Pesos argentinos (ARS) */}
+            <div
+              data-testid="liquidity-ars-block"
+              className="rounded-lg border border-sky-400/20 bg-sky-400/[0.04] px-2.5 py-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono-num text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  Pesos argentinos · ARS
+                </span>
+                <span
+                  data-testid="liquidity-ars-total"
+                  className={`font-mono-num text-xs font-bold ${
+                    !hasArsLiquidityRegistered
+                      ? 'text-slate-500'
+                      : totalLiquidityArs >= 0
+                        ? 'text-sky-300'
+                        : 'text-orange-400'
+                  }`}
+                >
+                  {hasArsLiquidityRegistered ? formatSignedArs(totalLiquidityArs) : 'Sin registrar'}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono-num text-[10px] text-slate-400">
+                <span>
+                  Banco ARS:{' '}
+                  <strong className="text-slate-200">
+                    {hasBankArsRegistered ? formatArs(bankBalanceArs) : 'Sin registrar'}
+                  </strong>
+                </span>
+                <span>
+                  Efectivo ARS:{' '}
+                  <strong className="text-slate-200">
+                    {hasCashArsRegistered ? formatArs(cashBalanceArs) : 'Sin registrar'}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            {/* Bloque 2: Dólares estadounidenses (USD) */}
+            <div
+              data-testid="liquidity-usd-block"
+              className="rounded-lg border border-[#00ff9d]/20 bg-[#00ff9d]/[0.04] px-2.5 py-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono-num text-[10px] font-bold uppercase tracking-wider text-[#00ff9d]">
+                  Dólares · USD
+                </span>
+                <span
+                  data-testid="liquidity-usd-total"
+                  className={`font-mono-num text-xs font-bold ${
+                    !hasUsdLiquidityRegistered
+                      ? 'text-slate-500'
+                      : totalLiquidityUsd >= 0
+                        ? 'text-[#00ff9d]'
+                        : 'text-orange-400'
+                  }`}
+                >
+                  {hasUsdLiquidityRegistered ? formatSignedUsd(totalLiquidityUsd) : 'Sin registrar'}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono-num text-[10px] text-slate-400">
+                <span>
+                  Banco USD:{' '}
+                  <strong className="text-slate-200">
+                    {hasBankUsdRegistered ? formatUsd(bankBalanceUsd) : 'Sin registrar'}
+                  </strong>
+                </span>
+                <span>
+                  Efectivo USD:{' '}
+                  <strong className="text-slate-200">
+                    {hasCashUsdRegistered ? formatUsd(cashBalanceUsd) : 'Sin registrar'}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            {/* Bloque complementario: Cotización manual y equivalente consolidado */}
+            <div className="space-y-1 border-t border-white/[0.06] pt-2 font-mono-num text-[10px]">
+              <div className="flex items-center justify-between gap-2 text-slate-400">
+                <span>Cotización manual USD/ARS</span>
+                <span className={hasRateRegistered ? 'font-semibold text-slate-200' : 'text-slate-500'}>
+                  {hasRateRegistered
+                    ? `ARS ${Math.round(Number(profile.usd_ars_rate)).toLocaleString('es-AR')}`
+                    : 'Sin registrar'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Equivalente consolidado</span>
+                <span
+                  data-testid="liquidity-consolidated-usd"
+                  className={`font-semibold ${
+                    pendingRateForConsolidation
+                      ? 'text-amber-300'
+                      : consolidatedLiquidityUsd !== null
+                        ? 'text-[#00e5ff]'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {pendingRateForConsolidation
+                    ? 'Pendiente de cotización'
+                    : consolidatedLiquidityUsd !== null
+                      ? formatSignedUsd(consolidatedLiquidityUsd)
+                      : 'Sin registrar'}
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -468,13 +575,21 @@ export default function HeroSection({
         {/* Desglose contable exacto (Stock + Flujo mensual separado) */}
         <div className="mt-4 space-y-2">
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
-            <span className="font-mono-num text-[11px] text-slate-400">+ Liquidez</span>
+            <span className="font-mono-num text-[11px] text-slate-400">+ Liquidez (USD eq.)</span>
             <span
               className={`font-mono-num text-xs font-bold ${
-                hasLiquidityRegistered ? 'text-[#00e5ff]' : 'text-slate-500'
+                pendingRateForConsolidation
+                  ? 'text-amber-300'
+                  : hasLiquidityRegistered
+                    ? 'text-[#00e5ff]'
+                    : 'text-slate-500'
               }`}
             >
-              {hasLiquidityRegistered ? formatSignedUsd(totalLiquidity) : 'Sin registrar'}
+              {pendingRateForConsolidation
+                ? 'Pendiente TC'
+                : hasLiquidityRegistered
+                  ? formatSignedUsd(totalLiquidity)
+                  : 'Sin registrar'}
             </span>
           </div>
           <div className="neu-inset flex items-center justify-between rounded-xl px-3.5 py-2">
