@@ -1,8 +1,8 @@
 # Estado Actual — Debt Slayer / Life RPG
 
-**Última actualización**: Publicación MVP en Producción — Migración `002a` (`20261202231943_mvp_financial_engine_deferred_auth`) Aplicada y Validada en Supabase (`vgrlkblhxpzhsgscquuo`), Merge a `main` Autorizado  
-**Rama publicada**: `antigravity/debt-slayer-prod-ready` → merge a `main` (sobre `antigravity/debt-slayer-phase-1a` aprobada visualmente en `77a04e85b9152260e190602ff122c6a304a16309`)  
-**Migraciones aplicadas en producción**: `20261201234856_init_life_rpg_schema`, `20261202003125_allow_chicha_personal_dashboard`, `20261202231943_mvp_financial_engine_deferred_auth` (`002a`) — **`001` y `003` NO ejecutadas (diferidas)**
+**Última actualización**: Publicación Definitiva Clean Start 1.1 — Eliminación Total de Datos Predefinidos, Migraciones `003` + `004` Aplicadas y Verificadas en Supabase (`vgrlkblhxpzhsgscquuo`), Merge a `main` Autorizado  
+**Rama publicada**: `antigravity/clean-start-1b` → merge a `main`  
+**Migraciones aplicadas en producción**: `20261201234856_init_life_rpg_schema`, `20261202003125_allow_chicha_personal_dashboard`, `20261202231943_mvp_financial_engine_deferred_auth` (`002a`), `003_optional_clean_demo_transactions.sql` (SQL Editor con guardias transaccionales) y `20261203025209_user_catalogs_clean_start_004` (`004`) — **`001` (Supabase Auth + RLS privada) sigue diferida**
 
 ---
 
@@ -78,23 +78,25 @@
 
 ---
 
-## 4. Publicación MVP en producción y estado pendiente
+## 4. Publicación Clean Start 1.1 en producción y pendientes de seguridad
 
-1. **Migración `002a` aplicada y verificada en producción (`vgrlkblhxpzhsgscquuo`)**:
-   - Respaldo previo verificado de las 5 tablas y políticas RLS guardado fuera del repositorio.
-   - Aplicada exclusivamente `20261202231943_mvp_financial_engine_deferred_auth` (columnas aditivas en `profiles`, `assets`, `debts`, `transactions`, tabla `public.financial_snapshots` con RLS espejo temporal sin ampliación de permisos, índice único `idx_transactions_client_tx_id_unique`, índice `idx_financial_snapshots_user_date` y 6 RPCs `SECURITY INVOKER`).
-   - Conservación 100% intacta de todos los registros existentes (`profiles: 1`, `assets: 0`, `debts: 0`, `physical_stats: 1`, `transactions: 9`, `financial_snapshots: 0`).
-   - Prueba controlada en Postgres productivo bajo `BEGIN; SET LOCAL ROLE anon; ... ROLLBACK;`: confirmadas persistencia, partida doble (`Δ Net Worth = 0` en pagos de deuda y compra de activos desde liquidez), idempotencia (`duplicate: true` en reintento de `client_tx_id`), rollback atómico ante error y bloqueo RLS ante otro UUID, dejando **0 registros ficticios**.
-   - Verificado PostgREST HTTP `200` en `profiles` (nuevas columnas) y `financial_snapshots`.
-2. **Cierre de seguridad RLS + Supabase Auth (DIFERIDO — obligatorio antes de cargar datos financieros reales sensibles)**:
-   - `001_harden_rls_and_migrate_owner.sql` NO fue ejecutada por decisión explícita del propietario para habilitar el uso inmediato del MVP con datos de prueba.
-   - Se mantiene visible el banner permanente `Acceso temporal sin autenticación privada` en producción hasta activar Supabase Auth + RLS (`NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true` + `001`). Ver [docs/SEGURIDAD_SUPABASE_AUTH_RLS.md](./SEGURIDAD_SUPABASE_AUTH_RLS.md).
-3. **Limpieza opcional de movimientos de seed en `transactions` (`003`)**: NO ejecutada; los 9 registros previos siguen intactos hasta decisión explícita del propietario.
+1. **Migraciones `002a`, `003` y `004` aplicadas y verificadas en producción (`vgrlkblhxpzhsgscquuo`)**:
+   - Respaldo completo recuperable previo a la limpieza guardado fuera del repositorio (`backup_vgrlkblhxpzhsgscquuo_pre_003_004.json`).
+   - **`003_optional_clean_demo_transactions.sql`**: ejecutada desde el SQL Editor de Supabase con guardias transaccionales estrictas; eliminó exclusivamente los 9 registros demo auditados, habilitó `NULL` para diferenciar *Sin registrar* vs *US\$ 0*, actualizó las RPCs `mvp_*` (`SECURITY INVOKER`) y dejó a `CHICHA` en Nivel `1`, `0 XP`, todos los saldos financieros y datos físicos en `NULL`.
+   - **`20261203025209_user_catalogs_clean_start_004` (`004`)**: creó `public.income_sources`, `public.user_projects`, `public.expense_templates`, `public.custom_habits` (todas con RLS activa y políticas espejo del alcance temporal actual) y `public.transactions.project_id`.
+   - **Estado verificado de producción**: `profiles: 1` (`CHICHA`, nivel `1`, `0 XP`, campos en `NULL`), `physical_stats: 1` (`weight_kg`, `target_weight_kg`, `sportclub_sessions_week` en `NULL`), `debts: 0`, `assets: 0`, `transactions: 0`, `financial_snapshots: 0`, `income_sources: 0`, `user_projects: 0`, `expense_templates: 0`, `custom_habits: 0`.
+2. **Eliminación total de datos predefinidos y pruebas de regresión**:
+   - Eliminados `INCOME_PRESETS`, `EXPENSE_PRESETS`, `HABIT_PRESETS` y cualquier fixture sintético del código de runtime; prueba automatizada en `tests/clean-start.test.ts` bloquea su reintroducción (`22/22` tests en verde).
+   - Preview aislada arranca completamente vacía con persistencia local aislada (`debt_slayer_sandbox_v1`) y botón *Reiniciar vacía*; Producción utiliza exclusivamente Supabase.
+3. **Cierre de seguridad RLS + Supabase Auth (DIFERIDO — obligatorio antes de cargar datos financieros reales sensibles)**:
+   - `001_harden_rls_and_migrate_owner.sql` NO fue ejecutada por decisión explícita del propietario para continuar usando el entorno en modo prueba con datos no sensibles.
+   - Se mantiene visible el banner permanente `Acceso temporal sin autenticación privada` en producción hasta activar Supabase Auth + RLS (`NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`).
+   - **Requisito obligatorio al activar Supabase Auth**: extender el cierre de seguridad (`001`) para proteger también las 4 nuevas tablas de catálogos personalizados (`income_sources`, `user_projects`, `expense_templates`, `custom_habits`), eliminando sus políticas `*_chicha_personal_access`, revocando `anon`, migrando su `user_id` al `auth.uid()` del propietario y aplicando RLS estricta con `app_metadata.debt_slayer_owner = true`.
 
 ---
 
 ## 5. Próximos pasos sugeridos (Fase 2 — Privacidad y Datos Reales)
 
-1. Cuando el propietario decida pasar de datos de prueba a datos financieros reales, ejecutar el cierre de seguridad (`Supabase Auth` + `001_harden_rls_and_migrate_owner.sql` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`) y, opcionalmente, `003_optional_clean_demo_transactions.sql`.
+1. Cuando el propietario decida pasar de datos de prueba a datos financieros reales, ejecutar el cierre de seguridad con Supabase Auth (`001` ampliada a `financial_snapshots` y las 4 tablas de `004` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`).
 2. Agregar evoluciones visuales desbloqueables para CHICHA y nuevos escenarios porteños vinculados a hitos financieros reales.
 3. Agregar workflow de CI en GitHub Actions (`npm run lint`, `npx tsc --noEmit`, `npm test`, `npm run build`).

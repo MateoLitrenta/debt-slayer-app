@@ -12,6 +12,7 @@ import type {
   LiquidityAccount,
   ProfileRow,
   ProgressionPoint,
+  RecurrenceFrequency,
   TransactionRow,
 } from '@/types/database'
 
@@ -20,158 +21,34 @@ export const WEEKLY_WORKOUT_GOAL = 4
 export const EXPANSION_NET_WORTH_USD = 5000
 export const DEFAULT_USD_ARS_RATE = 1200
 
-export interface IncomePreset {
-  id: string
-  category: 'fixed' | 'variable'
-  label: string
-  subtitle: string
-  defaultAmountUsd: number
-  xpReward: number
+export function formatFrequencyLabel(frequency?: RecurrenceFrequency | null): string {
+  switch (frequency) {
+    case 'mensual':
+      return 'Mensual'
+    case 'quincenal':
+      return 'Quincenal'
+    case 'semanal':
+      return 'Semanal'
+    case 'bimestral':
+      return 'Bimestral'
+    case 'anual':
+      return 'Anual'
+    case 'eventual':
+      return 'Eventual'
+    default:
+      return 'Sin frecuencia'
+  }
 }
 
-export const INCOME_PRESETS: IncomePreset[] = [
-  {
-    id: 'inc-stbrendans',
-    category: 'fixed',
-    label: "St. Brendan's College",
-    subtitle: 'Sueldo mensual fijo',
-    defaultAmountUsd: 1800,
-    xpReward: 120,
-  },
-  {
-    id: 'inc-msl',
-    category: 'variable',
-    label: 'MSL Factory',
-    subtitle: 'Proyectos web y automatizaciones',
-    defaultAmountUsd: 650,
-    xpReward: 100,
-  },
-  {
-    id: 'inc-taykay',
-    category: 'variable',
-    label: 'Taykay',
-    subtitle: 'Suscripciones recurrentes',
-    defaultAmountUsd: 300,
-    xpReward: 85,
-  },
-  {
-    id: 'inc-zeilo',
-    category: 'variable',
-    label: 'Zéilo',
-    subtitle: 'Ingresos de emprendimiento',
-    defaultAmountUsd: 250,
-    xpReward: 75,
-  },
-]
-
-export interface ExpensePreset {
-  id: string
-  label: string
-  detail: string
-  amountUsd: number
-  healthImpact: number
+export function calculateProjectIncomeUsd(
+  projectId: string,
+  transactions: TransactionRow[],
+): number {
+  const total = transactions
+    .filter((tx) => tx.project_id === projectId && isIncomeTx(tx.type))
+    .reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0)
+  return Math.round(total * 100) / 100
 }
-
-export const EXPENSE_PRESETS: ExpensePreset[] = [
-  {
-    id: 'exp-burger-couple',
-    label: 'Delivery: Burger Couple',
-    detail: 'Hamburguesas dobles',
-    amountUsd: 24,
-    healthImpact: 8,
-  },
-  {
-    id: 'exp-sushi-crunch',
-    label: 'Delivery: Sushi Crunch',
-    detail: 'Combo 30 piezas',
-    amountUsd: 32,
-    healthImpact: 10,
-  },
-  {
-    id: 'exp-mi-gusto',
-    label: 'Delivery: Mi Gusto',
-    detail: 'Empanadas',
-    amountUsd: 18,
-    healthImpact: 6,
-  },
-  {
-    id: 'exp-rappi-fernet',
-    label: 'Antojo nocturno: Fernet con Coca-Cola vía Rappi',
-    detail: 'Gasto nocturno Rappi',
-    amountUsd: 16,
-    healthImpact: 9,
-  },
-]
-
-export interface HabitPreset {
-  id: string
-  label: string
-  shortLabel: string
-  detail: string
-  xpReward: number
-  energyBoost: number
-  healthBoost: number
-  countsAsSportClub: boolean
-  icon: 'dumbbell' | 'football' | 'padel' | 'running' | 'cooking'
-}
-
-export const HABIT_PRESETS: HabitPreset[] = [
-  {
-    id: 'habit-sportclub',
-    label: 'Sesión de musculación en SportClub',
-    shortLabel: 'SportClub Musculación',
-    detail: '+1 sesión semanal',
-    xpReward: 60,
-    energyBoost: 10,
-    healthBoost: 5,
-    countsAsSportClub: true,
-    icon: 'dumbbell',
-  },
-  {
-    id: 'habit-altonono',
-    label: 'Partido de fútbol en Alto Nono (Pilar)',
-    shortLabel: 'Fútbol Alto Nono (Pilar)',
-    detail: 'Cardio en equipo',
-    xpReward: 75,
-    energyBoost: 12,
-    healthBoost: 6,
-    countsAsSportClub: false,
-    icon: 'football',
-  },
-  {
-    id: 'habit-champagnat',
-    label: 'Pádel / Tenis en Club Champagnat',
-    shortLabel: 'Pádel / Tenis Champagnat',
-    detail: 'Agilidad y foco',
-    xpReward: 65,
-    energyBoost: 10,
-    healthBoost: 6,
-    countsAsSportClub: false,
-    icon: 'padel',
-  },
-  {
-    id: 'habit-running',
-    label: 'Running (5km - 10km)',
-    shortLabel: 'Running 5km - 10km',
-    detail: 'Resistencia',
-    xpReward: 70,
-    energyBoost: 12,
-    healthBoost: 6,
-    countsAsSportClub: false,
-    icon: 'running',
-  },
-  {
-    id: 'habit-home-cook',
-    label: 'Comida sana / Ahorro: Cocinar pasta o asado en casa',
-    shortLabel: 'Cocinar pasta / asado en casa',
-    detail: 'Ahorro y salud financiera',
-    xpReward: 50,
-    energyBoost: 8,
-    healthBoost: 10,
-    countsAsSportClub: false,
-    icon: 'cooking',
-  },
-]
 
 export interface LifePhaseMeta {
   id: 'survival' | 'rowing' | 'expansion'
@@ -273,15 +150,29 @@ export function getDebtPriority(totalAmount: number): 'ALTA' | 'MEDIA' | 'BAJA' 
   return 'BAJA'
 }
 
-export function getEffectiveUsdArsRate(rate?: number): number {
-  const numeric = Number(rate)
-  return Number.isFinite(numeric) && numeric > 0 ? numeric : DEFAULT_USD_ARS_RATE
+export function isRegisteredNumber(value: number | null | undefined): value is number {
+  return value !== null && value !== undefined && Number.isFinite(Number(value))
 }
 
-export function convertToUsd(amount: number, currency: CurrencyCode, usdArsRate?: number): number {
+export function hasRegisteredUsdArsRate(rate?: number | null): boolean {
+  return isRegisteredNumber(rate) && Number(rate) > 0
+}
+
+export function getEffectiveUsdArsRate(rate?: number | null): number {
+  const numeric = Number(rate)
+  return isRegisteredNumber(rate) && numeric > 0 ? numeric : DEFAULT_USD_ARS_RATE
+}
+
+export function convertToUsd(
+  amount: number,
+  currency: CurrencyCode,
+  usdArsRate?: number | null,
+): number {
   const safe = Math.max(0, Number(amount) || 0)
+  if (!Number.isFinite(safe)) return 0
   if (currency === 'USD') return Math.round(safe * 100) / 100
   const rate = getEffectiveUsdArsRate(usdArsRate)
+  if (rate <= 0) return 0
   return Math.round((safe / rate) * 100) / 100
 }
 
@@ -325,8 +216,8 @@ export function getBuenosAiresDateIso(dateInput: Date | string = new Date()): st
 }
 
 export interface LiquidityBreakdown {
-  bankBalanceUsd?: number
-  cashBalanceUsd?: number
+  bankBalanceUsd?: number | null
+  cashBalanceUsd?: number | null
 }
 
 /**
@@ -339,6 +230,7 @@ export interface LiquidityBreakdown {
  * - Flujo de dinero (período mensual) = Ingresos del mes − Gastos del mes
  *   (calculado sobre TODOS los movimientos del mes calendario, sin tope de 80 filas,
  *   excluyendo saldos iniciales para evitar doble contabilización).
+ * - Diferencia explícitamente campos sin registrar (`null`/`undefined`) de saldos en `US$ 0`.
  */
 export function computeLifeMetrics(
   assets: AssetRow[],
@@ -347,13 +239,23 @@ export function computeLifeMetrics(
   liquidity?: LiquidityBreakdown,
   referenceDate?: Date | string,
 ) {
-  const bankBalanceUsd = Math.round((Number(liquidity?.bankBalanceUsd) || 0) * 100) / 100
-  const cashBalanceUsd = Math.round((Number(liquidity?.cashBalanceUsd) || 0) * 100) / 100
+  const hasBankRegistered = isRegisteredNumber(liquidity?.bankBalanceUsd)
+  const hasCashRegistered = isRegisteredNumber(liquidity?.cashBalanceUsd)
+  const hasLiquidityRegistered = hasBankRegistered || hasCashRegistered
+
+  const bankBalanceUsd = hasBankRegistered
+    ? Math.round(Number(liquidity!.bankBalanceUsd) * 100) / 100
+    : 0
+  const cashBalanceUsd = hasCashRegistered
+    ? Math.round(Number(liquidity!.cashBalanceUsd) * 100) / 100
+    : 0
   const totalLiquidity = Math.round((bankBalanceUsd + cashBalanceUsd) * 100) / 100
 
+  const hasAssetsRegistered = assets.length > 0
   const totalAssets =
     Math.round(assets.reduce((sum, a) => sum + (Number(a.value_amount) || 0), 0) * 100) / 100
 
+  const hasDebtsRegistered = debts.length > 0
   const totalDebt =
     Math.round(debts.reduce((sum, d) => sum + getDebtRemaining(d), 0) * 100) / 100
   const totalInitialDebt =
@@ -361,59 +263,77 @@ export function computeLifeMetrics(
 
   const activeMonthKey = referenceDate
     ? getBuenosAiresYearMonth(referenceDate)
-    : transactions.length > 0
-      ? getBuenosAiresYearMonth(new Date())
-      : getBuenosAiresYearMonth(new Date())
+    : getBuenosAiresYearMonth(new Date())
 
   const monthTxs = transactions.filter(
     (tx) => getBuenosAiresYearMonth(tx.created_at) === activeMonthKey,
   )
 
+  const monthIncomeTxs = monthTxs.filter((tx) => isIncomeTx(tx.type))
+  const monthExpenseTxs = monthTxs.filter((tx) => isExpenseTx(tx.type))
+  const hasIncomeRegistered = monthIncomeTxs.length > 0
+  const hasExpenseRegistered = monthExpenseTxs.length > 0
+  const hasMonthlyFlowRegistered = hasIncomeRegistered || hasExpenseRegistered
+
   const monthlyIncome =
     Math.round(
-      monthTxs
-        .filter((tx) => isIncomeTx(tx.type))
-        .reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0) * 100,
+      monthIncomeTxs.reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0) * 100,
     ) / 100
 
   const monthlyExpenses =
     Math.round(
-      monthTxs
-        .filter((tx) => isExpenseTx(tx.type))
-        .reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0) * 100,
+      monthExpenseTxs.reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0) * 100,
     ) / 100
 
   const monthlyNetFlow = Math.round((monthlyIncome - monthlyExpenses) * 100) / 100
+
+  const hasFinancialData =
+    hasLiquidityRegistered ||
+    hasAssetsRegistered ||
+    hasDebtsRegistered ||
+    hasMonthlyFlowRegistered
 
   const availableMoney = totalLiquidity
   const grossPositive = Math.round((totalLiquidity + totalAssets) * 100) / 100
   const grossNegative = totalDebt
   const netWorth = Math.round((totalLiquidity + totalAssets - totalDebt) * 100) / 100
 
-  const debtPaidPct =
+  // Sin deudas registradas -> null (nunca mostrar "100%" ficticio)
+  const debtPaidPct: number | null =
     totalInitialDebt > 0
       ? Math.max(0, Math.min(100, Math.round(((totalInitialDebt - totalDebt) / totalInitialDebt) * 100)))
-      : 100
+      : null
 
-  let phase: LifePhaseMeta
-  let amountToNextPhase = 0
+  let phase: LifePhaseMeta | null = null
+  let amountToNextPhase: number | null = null
   let nextPhaseName: string | null = null
 
-  if (netWorth < 0) {
-    phase = LIFE_PHASES.survival
-    amountToNextPhase = Math.abs(netWorth)
-    nextPhaseName = LIFE_PHASES.rowing.name
-  } else if (netWorth < EXPANSION_NET_WORTH_USD) {
-    phase = LIFE_PHASES.rowing
-    amountToNextPhase = EXPANSION_NET_WORTH_USD - netWorth
-    nextPhaseName = LIFE_PHASES.expansion.name
-  } else {
-    phase = LIFE_PHASES.expansion
-    amountToNextPhase = 0
-    nextPhaseName = null
+  if (hasFinancialData) {
+    if (netWorth < 0) {
+      phase = LIFE_PHASES.survival
+      amountToNextPhase = Math.abs(netWorth)
+      nextPhaseName = LIFE_PHASES.rowing.name
+    } else if (netWorth < EXPANSION_NET_WORTH_USD) {
+      phase = LIFE_PHASES.rowing
+      amountToNextPhase = EXPANSION_NET_WORTH_USD - netWorth
+      nextPhaseName = LIFE_PHASES.expansion.name
+    } else {
+      phase = LIFE_PHASES.expansion
+      amountToNextPhase = 0
+      nextPhaseName = null
+    }
   }
 
   return {
+    hasBankRegistered,
+    hasCashRegistered,
+    hasLiquidityRegistered,
+    hasAssetsRegistered,
+    hasDebtsRegistered,
+    hasIncomeRegistered,
+    hasExpenseRegistered,
+    hasMonthlyFlowRegistered,
+    hasFinancialData,
     bankBalanceUsd,
     cashBalanceUsd,
     totalLiquidity,
@@ -437,20 +357,63 @@ export function computeLifeMetrics(
 }
 
 /**
+ * Evalúa la salud financiera únicamente cuando existen datos financieros cargados.
+ * En una partida nueva sin datos devuelve `null` (pendiente de evaluación).
+ */
+export function computeFinancialHealthScore(
+  metrics: {
+    hasFinancialData: boolean
+    hasDebtsRegistered: boolean
+    hasMonthlyFlowRegistered: boolean
+    netWorth: number
+    grossPositive: number
+    totalDebt: number
+    monthlyNetFlow: number
+  },
+  sessionDelta = 0,
+): number | null {
+  if (!metrics.hasFinancialData) return null
+  let score = 60
+  if (metrics.netWorth >= EXPANSION_NET_WORTH_USD) score += 25
+  else if (metrics.netWorth > 0) score += 15
+  else if (metrics.netWorth < 0) {
+    score -= metrics.totalDebt > metrics.grossPositive * 2 ? 25 : 15
+  }
+
+  if (metrics.hasMonthlyFlowRegistered) {
+    if (metrics.monthlyNetFlow > 0) score += 10
+    else if (metrics.monthlyNetFlow < 0) score -= 10
+  }
+
+  if (metrics.hasDebtsRegistered && metrics.totalDebt === 0) {
+    score += 10
+  }
+
+  const safeDelta = Number.isFinite(sessionDelta) ? sessionDelta : 0
+  return Math.max(5, Math.min(100, Math.round(score + safeDelta)))
+}
+
+/**
  * Reglas puras de partida doble para operaciones financieras reales.
  * Evitan doble contabilización en pagos de deuda, compras de activos, gastos con tarjeta y saldos iniciales.
+ * Preserva `null` en la cuenta que no fue modificada para no asumir saldos en cero sin registrar.
  */
 export function applyLiquidityDelta(
   profile: ProfileRow,
   account: LiquidityAccount,
   deltaUsd: number,
 ): ProfileRow {
-  const currentBank = Number(profile.bank_balance_usd) || 0
-  const currentCash = Number(profile.cash_balance_usd) || 0
+  const safeDelta = Number.isFinite(deltaUsd) ? deltaUsd : 0
   if (account === 'bank') {
-    return { ...profile, bank_balance_usd: Math.round((currentBank + deltaUsd) * 100) / 100 }
+    const currentBank = isRegisteredNumber(profile.bank_balance_usd)
+      ? Number(profile.bank_balance_usd)
+      : 0
+    return { ...profile, bank_balance_usd: Math.round((currentBank + safeDelta) * 100) / 100 }
   }
-  return { ...profile, cash_balance_usd: Math.round((currentCash + deltaUsd) * 100) / 100 }
+  const currentCash = isRegisteredNumber(profile.cash_balance_usd)
+    ? Number(profile.cash_balance_usd)
+    : 0
+  return { ...profile, cash_balance_usd: Math.round((currentCash + safeDelta) * 100) / 100 }
 }
 
 export function applyDebtPaymentAccounting(params: {
@@ -557,14 +520,16 @@ export function formatDebtCategoryLabel(category?: DebtCategory): string {
  */
 export function deriveChichaState(params: {
   netWorth: number
-  financialHealth: number
+  financialHealth: number | null
+  hasFinancialData?: boolean
   recentEvent?: 'positive' | 'warning' | 'levelUp' | null
 }): ChichaState {
-  const { netWorth, financialHealth, recentEvent } = params
+  const { netWorth, financialHealth, hasFinancialData = true, recentEvent } = params
   if (recentEvent === 'levelUp') return 'levelUp'
   if (recentEvent === 'positive') return 'celebrating'
   if (recentEvent === 'warning') return 'worried'
 
+  if (!hasFinancialData || financialHealth === null) return 'idle'
   if (financialHealth <= 45) return 'worried'
   if (netWorth >= EXPANSION_NET_WORTH_USD) return 'happy'
   if (netWorth < 0) return 'focused'
@@ -617,6 +582,7 @@ export function formatSnapshotDateLabel(isoDate: string): string {
 
 /**
  * Construye la serie del gráfico EXCLUSIVAMENTE con snapshots reales (cero valores históricos inventados).
+ * En una partida sin datos financieros ni snapshots devuelve `[]` para mostrar estado vacío.
  */
 export function buildRealProgression(
   snapshots: FinancialSnapshotRow[],
@@ -626,8 +592,13 @@ export function buildRealProgression(
     debtsUsd: number
     netWorthUsd: number
   },
+  hasFinancialData = true,
 ): ProgressionPoint[] {
   const sorted = [...snapshots].sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date))
+  if (sorted.length === 0 && !hasFinancialData) {
+    return []
+  }
+
   const todayIso = getBuenosAiresDateIso(new Date())
 
   const points: ProgressionPoint[] = sorted.map((s) => ({
@@ -640,10 +611,10 @@ export function buildRealProgression(
 
   const livePoint: ProgressionPoint = {
     label: 'Hoy',
-    deudaTotal: Math.round(current.debtsUsd),
-    activosTotales: Math.round(current.assetsUsd + current.liquidityUsd),
-    liquidez: Math.round(current.liquidityUsd),
-    netWorth: Math.round(current.netWorthUsd),
+    deudaTotal: Math.round(Number(current.debtsUsd) || 0),
+    activosTotales: Math.round((Number(current.assetsUsd) || 0) + (Number(current.liquidityUsd) || 0)),
+    liquidez: Math.round(Number(current.liquidityUsd) || 0),
+    netWorth: Math.round(Number(current.netWorthUsd) || 0),
   }
 
   if (points.length === 0) {
@@ -660,183 +631,37 @@ export function buildRealProgression(
 }
 
 /**
- * Datos sintéticos aislados para desarrollo y despliegues Preview (nunca se escriben en producción).
- * Usa timestamps deterministas del mes actual para validar flujo mensual y evitar mismatch SSR/CSR.
+ * Estado limpio de partida nueva desde cero (cero datos ficticios, campos sin registrar en `null`).
+ * Se utiliza como base tanto en Preview aislada como en producción.
  */
-export function createSyntheticSandboxSnapshot(): DashboardSnapshot {
-  const assets: AssetRow[] = [
-    {
-      id: 'syn-macbook',
-      user_id: DEMO_USER_ID,
-      name: 'MacBook Pro M5 Pro',
-      value_amount: 3200,
-      asset_category: 'Tecnología',
-      currency: 'USD',
-      original_amount: 3200,
-    },
-    {
-      id: 'syn-pc',
-      user_id: DEMO_USER_ID,
-      name: 'PC Windows',
-      value_amount: 1650,
-      asset_category: 'Tecnología',
-      currency: 'USD',
-      original_amount: 1650,
-    },
-    {
-      id: 'syn-epson',
-      user_id: DEMO_USER_ID,
-      name: 'Epson EcoTank',
-      value_amount: 320,
-      asset_category: 'Hardware',
-      currency: 'ARS',
-      original_amount: 384000,
-    },
-    {
-      id: 'syn-phone',
-      user_id: DEMO_USER_ID,
-      name: 'Smartphone Flagship',
-      value_amount: 850,
-      asset_category: 'Hardware',
-      currency: 'USD',
-      original_amount: 850,
-    },
-  ]
-
-  const debts: DebtRow[] = [
-    {
-      id: 'syn-visa',
-      user_id: DEMO_USER_ID,
-      name: 'Tarjeta de Crédito Visa',
-      total_amount: 3200,
-      paid_amount: 1100,
-      is_active: true,
-      debt_category: 'card',
-      currency: 'USD',
-      original_amount: 3200,
-    },
-    {
-      id: 'syn-loan',
-      user_id: DEMO_USER_ID,
-      name: 'Préstamo Personal Banco',
-      total_amount: 5300,
-      paid_amount: 800,
-      is_active: true,
-      debt_category: 'loan',
-      currency: 'USD',
-      original_amount: 5300,
-    },
-  ]
-
-  const bankBalanceUsd = 196
-  const cashBalanceUsd = 80
-
-  const transactions: TransactionRow[] = [
-    {
-      id: 'syn-tx-1',
-      user_id: DEMO_USER_ID,
-      type: 'workout_checkin',
-      amount: 60,
-      description: '+60 Experiencia · Sesión de musculación en SportClub (3/4)',
-      created_at: '2026-12-01T21:40:00.000-03:00',
-    },
-    {
-      id: 'syn-tx-2',
-      user_id: DEMO_USER_ID,
-      type: 'debt_attack',
-      amount: 350,
-      description:
-        'Importe pagado US$ 350 en Tarjeta de Crédito Visa desde Banco (+210 Experiencia)',
-      created_at: '2026-12-01T20:15:00.000-03:00',
-      payment_source: 'bank',
-    },
-    {
-      id: 'syn-tx-3',
-      user_id: DEMO_USER_ID,
-      type: 'ant_expense',
-      amount: 24,
-      description: '-US$ 24 Gasto (Banco) · Delivery: Burger Couple (Hamburguesas dobles)',
-      created_at: '2026-12-01T19:05:00.000-03:00',
-      payment_source: 'bank',
-    },
-    {
-      id: 'syn-tx-4',
-      user_id: DEMO_USER_ID,
-      type: 'income_variable',
-      amount: 300,
-      description: '+US$ 300 Ingreso (Banco) · Taykay (Suscripciones recurrentes) +85 Experiencia',
-      created_at: '2026-12-01T16:30:00.000-03:00',
-      payment_source: 'bank',
-    },
-    {
-      id: 'syn-tx-5',
-      user_id: DEMO_USER_ID,
-      type: 'initial_balance',
-      amount: 350,
-      description: 'Saldo inicial cargado: Banco US$ 270 · Efectivo US$ 80 (no cuenta como ingreso)',
-      created_at: '2026-12-01T15:00:00.000-03:00',
-    },
-  ]
-
-  const metrics = computeLifeMetrics(
-    assets,
-    debts,
-    transactions,
-    { bankBalanceUsd, cashBalanceUsd },
-    '2026-12-01T21:40:00.000-03:00',
-  )
-
-  const snapshots: FinancialSnapshotRow[] = [
-    {
-      id: 'syn-snap-1',
-      user_id: DEMO_USER_ID,
-      snapshot_date: '2026-12-01',
-      liquidity_usd: 350,
-      assets_usd: 6020,
-      debts_usd: 6950,
-      net_worth_usd: -580,
-      created_at: '2026-12-01T15:00:00.000-03:00',
-    },
-    {
-      id: 'syn-snap-2',
-      user_id: DEMO_USER_ID,
-      snapshot_date: '2026-12-02',
-      liquidity_usd: metrics.totalLiquidity,
-      assets_usd: metrics.totalAssets,
-      debts_usd: metrics.totalDebt,
-      net_worth_usd: metrics.netWorth,
-      created_at: '2026-12-02T00:10:00.000-03:00',
-    },
-  ]
-
+export function createEmptyDashboardSnapshot(userId = DEMO_USER_ID): DashboardSnapshot {
   return {
     profile: {
-      id: DEMO_USER_ID,
+      id: userId,
       username: 'CHICHA',
       current_level: 1,
-      current_xp: 250,
-      net_worth: metrics.netWorth,
-      bank_balance_usd: bankBalanceUsd,
-      cash_balance_usd: cashBalanceUsd,
-      usd_ars_rate: DEFAULT_USD_ARS_RATE,
+      current_xp: 0,
+      net_worth: null,
+      bank_balance_usd: null,
+      cash_balance_usd: null,
+      usd_ars_rate: null,
     },
-    assets,
-    debts,
+    assets: [],
+    debts: [],
     physical: {
-      id: 'syn-phys',
-      user_id: DEMO_USER_ID,
-      weight_kg: 82.4,
-      target_weight_kg: 76.0,
-      sportclub_sessions_week: 3,
+      id: '',
+      user_id: userId,
+      weight_kg: null,
+      target_weight_kg: null,
+      sportclub_sessions_week: null,
     },
-    transactions,
-    monthlyTransactions: transactions,
-    snapshots,
-    progression: buildRealProgression(snapshots, {
-      liquidityUsd: metrics.totalLiquidity,
-      assetsUsd: metrics.totalAssets,
-      debtsUsd: metrics.totalDebt,
-      netWorthUsd: metrics.netWorth,
-    }),
+    transactions: [],
+    monthlyTransactions: [],
+    snapshots: [],
+    progression: [],
+    incomeSources: [],
+    projects: [],
+    expenseTemplates: [],
+    customHabits: [],
   }
 }

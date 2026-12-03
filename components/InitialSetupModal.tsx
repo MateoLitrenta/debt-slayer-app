@@ -2,22 +2,18 @@
 
 import { useEffect, useState } from 'react'
 import { Banknote, Landmark, Save, Wallet, X } from 'lucide-react'
-import {
-  convertToUsd,
-  formatUsd,
-  getEffectiveUsdArsRate,
-} from '@/lib/rpgLogic'
+import { convertToUsd, formatUsd, hasRegisteredUsdArsRate, isRegisteredNumber } from '@/lib/rpgLogic'
 
 interface InitialSetupModalProps {
   open: boolean
-  initialBankUsd: number
-  initialCashUsd: number
-  initialRate: number
+  initialBankUsd: number | null
+  initialCashUsd: number | null
+  initialRate: number | null
   onClose: () => void
   onSave: (payload: {
-    bankBalanceUsd: number
-    cashBalanceUsd: number
-    usdArsRate: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
+    usdArsRate: number | null
     note: string
   }) => void
 }
@@ -25,6 +21,7 @@ interface InitialSetupModalProps {
 /**
  * Modal para registrar o ajustar saldos iniciales reales (saldos bancarios y efectivo)
  * en USD y/o ARS con cotización configurable.
+ * Diferencia campos sin registrar (vacíos -> null) de saldos explícitamente cargados en 0.
  * Actualiza liquidez y patrimonio neto SIN contar como ingresos nuevos del mes.
  */
 export default function InitialSetupModal({
@@ -35,19 +32,29 @@ export default function InitialSetupModal({
   onClose,
   onSave,
 }: InitialSetupModalProps) {
-  const [rateRaw, setRateRaw] = useState(String(getEffectiveUsdArsRate(initialRate)))
-  const [bankUsdRaw, setBankUsdRaw] = useState(String(Math.round(initialBankUsd)))
-  const [bankArsRaw, setBankArsRaw] = useState('0')
-  const [cashUsdRaw, setCashUsdRaw] = useState(String(Math.round(initialCashUsd)))
-  const [cashArsRaw, setCashArsRaw] = useState('0')
+  const [rateRaw, setRateRaw] = useState(
+    hasRegisteredUsdArsRate(initialRate) ? String(Math.round(Number(initialRate))) : '',
+  )
+  const [bankUsdRaw, setBankUsdRaw] = useState(
+    isRegisteredNumber(initialBankUsd) ? String(Math.round(Number(initialBankUsd))) : '',
+  )
+  const [bankArsRaw, setBankArsRaw] = useState('')
+  const [cashUsdRaw, setCashUsdRaw] = useState(
+    isRegisteredNumber(initialCashUsd) ? String(Math.round(Number(initialCashUsd))) : '',
+  )
+  const [cashArsRaw, setCashArsRaw] = useState('')
 
   useEffect(() => {
     if (!open) return
-    setRateRaw(String(getEffectiveUsdArsRate(initialRate)))
-    setBankUsdRaw(String(Math.round(initialBankUsd)))
-    setBankArsRaw('0')
-    setCashUsdRaw(String(Math.round(initialCashUsd)))
-    setCashArsRaw('0')
+    setRateRaw(hasRegisteredUsdArsRate(initialRate) ? String(Math.round(Number(initialRate))) : '')
+    setBankUsdRaw(
+      isRegisteredNumber(initialBankUsd) ? String(Math.round(Number(initialBankUsd))) : '',
+    )
+    setBankArsRaw('')
+    setCashUsdRaw(
+      isRegisteredNumber(initialCashUsd) ? String(Math.round(Number(initialCashUsd))) : '',
+    )
+    setCashArsRaw('')
   }, [open, initialBankUsd, initialCashUsd, initialRate])
 
   useEffect(() => {
@@ -62,28 +69,48 @@ export default function InitialSetupModal({
   if (!open) return null
 
   const cleanNum = (v: string) => Number(v.replace(/[^\d]/g, '')) || 0
-  const usdArsRate = Math.max(1, cleanNum(rateRaw))
-  const bankUsd = cleanNum(bankUsdRaw) + convertToUsd(cleanNum(bankArsRaw), 'ARS', usdArsRate)
-  const cashUsd = cleanNum(cashUsdRaw) + convertToUsd(cleanNum(cashArsRaw), 'ARS', usdArsRate)
-  const totalLiquidityUsd = Math.round((bankUsd + cashUsd) * 100) / 100
+  const hasRateInput = rateRaw.trim() !== '' && cleanNum(rateRaw) > 0
+  const usdArsRate = hasRateInput ? cleanNum(rateRaw) : null
+
+  const hasBankInput = bankUsdRaw.trim() !== '' || bankArsRaw.trim() !== ''
+  const hasCashInput = cashUsdRaw.trim() !== '' || cashArsRaw.trim() !== ''
+  const needsRateForArs = (cleanNum(bankArsRaw) > 0 || cleanNum(cashArsRaw) > 0) && usdArsRate === null
+
+  const bankUsd = hasBankInput
+    ? Math.round(
+        (cleanNum(bankUsdRaw) +
+          (cleanNum(bankArsRaw) > 0 && usdArsRate ? convertToUsd(cleanNum(bankArsRaw), 'ARS', usdArsRate) : 0)) *
+          100,
+      ) / 100
+    : null
+
+  const cashUsd = hasCashInput
+    ? Math.round(
+        (cleanNum(cashUsdRaw) +
+          (cleanNum(cashArsRaw) > 0 && usdArsRate ? convertToUsd(cleanNum(cashArsRaw), 'ARS', usdArsRate) : 0)) *
+          100,
+      ) / 100
+    : null
+
+  const hasAnyLiquidity = bankUsd !== null || cashUsd !== null
+  const totalLiquidityUsd = hasAnyLiquidity
+    ? Math.round(((bankUsd ?? 0) + (cashUsd ?? 0)) * 100) / 100
+    : null
+  const hasAnyField = hasAnyLiquidity || usdArsRate !== null
+  const isDisabled = !hasAnyField || needsRateForArs
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    const bankRounded = Math.round(bankUsd * 100) / 100
-    const cashRounded = Math.round(cashUsd * 100) / 100
+    if (isDisabled) return
     const parts: string[] = []
-    if (cleanNum(bankArsRaw) > 0) {
-      parts.push(`Banco ARS ${cleanNum(bankArsRaw).toLocaleString('es-AR')}`)
-    }
-    if (cleanNum(cashArsRaw) > 0) {
-      parts.push(`Efectivo ARS ${cleanNum(cashArsRaw).toLocaleString('es-AR')}`)
-    }
-    const arsNote = parts.length > 0 ? ` · TC ${usdArsRate.toLocaleString('es-AR')} (${parts.join(', ')})` : ''
+    if (bankUsd !== null) parts.push(`Banco ${formatUsd(bankUsd)}`)
+    if (cashUsd !== null) parts.push(`Efectivo ${formatUsd(cashUsd)}`)
+    if (usdArsRate !== null) parts.push(`TC ARS ${usdArsRate.toLocaleString('es-AR')}/USD`)
     onSave({
-      bankBalanceUsd: bankRounded,
-      cashBalanceUsd: cashRounded,
+      bankBalanceUsd: bankUsd,
+      cashBalanceUsd: cashUsd,
       usdArsRate,
-      note: `Saldos iniciales actualizados: Banco ${formatUsd(bankRounded)} · Efectivo ${formatUsd(cashRounded)}${arsNote}`,
+      note: `Saldos iniciales registrados: ${parts.join(' · ')}`,
     })
   }
 
@@ -149,7 +176,8 @@ export default function InitialSetupModal({
                 inputMode="numeric"
                 value={rateRaw ? cleanNum(rateRaw).toLocaleString('es-AR') : ''}
                 onChange={(e) => setRateRaw(e.target.value.replace(/[^\d]/g, ''))}
-                className="font-mono-num w-full rounded-lg border border-white/10 bg-[#0b0d12] py-1.5 pl-10 pr-2.5 text-right text-xs font-bold text-white outline-none focus:border-[#00e5ff]/60"
+                placeholder="Sin registrar"
+                className="font-mono-num w-full rounded-lg border border-white/10 bg-[#0b0d12] py-1.5 pl-10 pr-2.5 text-right text-xs font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00e5ff]/60"
               />
             </div>
           </div>
@@ -161,7 +189,9 @@ export default function InitialSetupModal({
                 <Landmark className="h-3.5 w-3.5" />
                 Saldos bancarios / billeteras
               </span>
-              <span className="text-slate-200">{formatUsd(bankUsd)}</span>
+              <span className={bankUsd !== null ? 'text-slate-200' : 'text-slate-500'}>
+                {bankUsd !== null ? formatUsd(bankUsd) : 'Sin registrar'}
+              </span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="relative">
@@ -172,10 +202,10 @@ export default function InitialSetupModal({
                   type="text"
                   inputMode="numeric"
                   aria-label="Saldo bancario en USD"
-                  value={bankUsdRaw ? cleanNum(bankUsdRaw).toLocaleString('es-AR') : ''}
+                  value={bankUsdRaw !== '' ? cleanNum(bankUsdRaw).toLocaleString('es-AR') : ''}
                   onChange={(e) => setBankUsdRaw(e.target.value.replace(/[^\d]/g, ''))}
-                  placeholder="0"
-                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white outline-none focus:border-[#00e5ff]/60"
+                  placeholder="Sin registrar"
+                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00e5ff]/60"
                 />
               </div>
               <div className="relative">
@@ -186,10 +216,10 @@ export default function InitialSetupModal({
                   type="text"
                   inputMode="numeric"
                   aria-label="Saldo bancario en ARS"
-                  value={bankArsRaw ? cleanNum(bankArsRaw).toLocaleString('es-AR') : ''}
+                  value={bankArsRaw !== '' ? cleanNum(bankArsRaw).toLocaleString('es-AR') : ''}
                   onChange={(e) => setBankArsRaw(e.target.value.replace(/[^\d]/g, ''))}
-                  placeholder="0"
-                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white outline-none focus:border-[#00e5ff]/60"
+                  placeholder="Opcional"
+                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00e5ff]/60"
                 />
               </div>
             </div>
@@ -202,7 +232,9 @@ export default function InitialSetupModal({
                 <Banknote className="h-3.5 w-3.5" />
                 Efectivo disponible
               </span>
-              <span className="text-slate-200">{formatUsd(cashUsd)}</span>
+              <span className={cashUsd !== null ? 'text-slate-200' : 'text-slate-500'}>
+                {cashUsd !== null ? formatUsd(cashUsd) : 'Sin registrar'}
+              </span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="relative">
@@ -213,10 +245,10 @@ export default function InitialSetupModal({
                   type="text"
                   inputMode="numeric"
                   aria-label="Efectivo en USD"
-                  value={cashUsdRaw ? cleanNum(cashUsdRaw).toLocaleString('es-AR') : ''}
+                  value={cashUsdRaw !== '' ? cleanNum(cashUsdRaw).toLocaleString('es-AR') : ''}
                   onChange={(e) => setCashUsdRaw(e.target.value.replace(/[^\d]/g, ''))}
-                  placeholder="0"
-                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white outline-none focus:border-[#00ff9d]/60"
+                  placeholder="Sin registrar"
+                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00ff9d]/60"
                 />
               </div>
               <div className="relative">
@@ -227,21 +259,31 @@ export default function InitialSetupModal({
                   type="text"
                   inputMode="numeric"
                   aria-label="Efectivo en ARS"
-                  value={cashArsRaw ? cleanNum(cashArsRaw).toLocaleString('es-AR') : ''}
+                  value={cashArsRaw !== '' ? cleanNum(cashArsRaw).toLocaleString('es-AR') : ''}
                   onChange={(e) => setCashArsRaw(e.target.value.replace(/[^\d]/g, ''))}
-                  placeholder="0"
-                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white outline-none focus:border-[#00ff9d]/60"
+                  placeholder="Opcional"
+                  className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00ff9d]/60"
                 />
               </div>
             </div>
           </div>
 
+          {needsRateForArs && (
+            <p className="rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2 font-mono-num text-[11px] text-amber-200">
+              Ingresá la cotización del dólar (ARS por 1 USD) para convertir los saldos en pesos.
+            </p>
+          )}
+
           <div className="neu-inset flex items-center justify-between rounded-xl px-4 py-3">
             <span className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               Total dinero disponible (USD)
             </span>
-            <span className="font-mono-num text-xl font-bold text-[#00e5ff]">
-              {formatUsd(totalLiquidityUsd)}
+            <span
+              className={`font-mono-num text-xl font-bold ${
+                totalLiquidityUsd !== null ? 'text-[#00e5ff]' : 'text-slate-500'
+              }`}
+            >
+              {totalLiquidityUsd !== null ? formatUsd(totalLiquidityUsd) : 'Sin registrar'}
             </span>
           </div>
 
@@ -255,7 +297,8 @@ export default function InitialSetupModal({
             </button>
             <button
               type="submit"
-              className="btn-neon-primary inline-flex cursor-pointer items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
+              disabled={isDisabled}
+              className="btn-neon-primary inline-flex cursor-pointer items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Save className="h-4 w-4" />
               <span>Guardar saldos iniciales</span>

@@ -17,6 +17,9 @@ interface TopBarProps {
   availableMoney: number
   totalDebt: number
   netWorth: number
+  hasAvailableMoney: boolean
+  hasDebts: boolean
+  hasNetWorth: boolean
   syncing: boolean
   dbConnected: boolean
   isSandbox: boolean
@@ -32,6 +35,9 @@ export default function TopBar({
   availableMoney,
   totalDebt,
   netWorth,
+  hasAvailableMoney,
+  hasDebts,
+  hasNetWorth,
   syncing,
   dbConnected,
   isSandbox,
@@ -90,10 +96,14 @@ export default function TopBar({
             </span>
             <span
               className={`font-mono-num text-sm font-bold ${
-                netWorth >= 0 ? 'text-[#00ff9d]' : 'text-[#ff2e55]'
+                !hasNetWorth
+                  ? 'text-slate-500'
+                  : netWorth >= 0
+                    ? 'text-[#00ff9d]'
+                    : 'text-[#ff2e55]'
               }`}
             >
-              {formatSignedUsd(netWorth)}
+              {hasNetWorth ? formatSignedUsd(netWorth) : 'Sin registrar'}
             </span>
           </div>
           <div className="h-4 w-px bg-white/10" />
@@ -103,10 +113,14 @@ export default function TopBar({
             </span>
             <span
               className={`font-mono-num text-sm font-semibold ${
-                availableMoney >= 0 ? 'text-[#00e5ff]' : 'text-orange-400'
+                !hasAvailableMoney
+                  ? 'text-slate-500'
+                  : availableMoney >= 0
+                    ? 'text-[#00e5ff]'
+                    : 'text-orange-400'
               }`}
             >
-              {formatSignedUsd(availableMoney)}
+              {hasAvailableMoney ? formatSignedUsd(availableMoney) : 'Sin registrar'}
             </span>
           </div>
           <div className="h-4 w-px bg-white/10" />
@@ -114,8 +128,12 @@ export default function TopBar({
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
               DEUDAS
             </span>
-            <span className="font-mono-num text-sm font-semibold text-[#ff2e55]">
-              {formatUsd(totalDebt)}
+            <span
+              className={`font-mono-num text-sm font-semibold ${
+                hasDebts ? 'text-[#ff2e55]' : 'text-slate-500'
+              }`}
+            >
+              {hasDebts ? formatUsd(totalDebt) : 'Sin registrar'}
             </span>
           </div>
         </div>

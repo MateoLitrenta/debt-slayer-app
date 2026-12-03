@@ -2,13 +2,13 @@
 
 import { useEffect, useState } from 'react'
 import { Banknote, CheckCircle2, CreditCard, Landmark, Sparkles, Wallet, X, Zap } from 'lucide-react'
-import { calculatePaymentXp, formatUsd, getDebtRemaining } from '@/lib/rpgLogic'
+import { calculatePaymentXp, formatUsd, getDebtRemaining, isRegisteredNumber } from '@/lib/rpgLogic'
 import type { DebtPaymentSource, DebtRow } from '@/types/database'
 
 interface PayDebtModalProps {
   debt: DebtRow | null
-  bankBalanceUsd: number
-  cashBalanceUsd: number
+  bankBalanceUsd: number | null
+  cashBalanceUsd: number | null
   onClose: () => void
   onConfirm: (payload: {
     debtId: string
@@ -74,8 +74,18 @@ export default function PayDebtModal({
     sub: string
     icon: typeof Landmark
   }> = [
-    { id: 'bank', label: 'Banco', sub: formatUsd(bankBalanceUsd), icon: Landmark },
-    { id: 'cash', label: 'Efectivo', sub: formatUsd(cashBalanceUsd), icon: Banknote },
+    {
+      id: 'bank',
+      label: 'Banco',
+      sub: isRegisteredNumber(bankBalanceUsd) ? formatUsd(bankBalanceUsd) : 'Sin registrar',
+      icon: Landmark,
+    },
+    {
+      id: 'cash',
+      label: 'Efectivo',
+      sub: isRegisteredNumber(cashBalanceUsd) ? formatUsd(cashBalanceUsd) : 'Sin registrar',
+      icon: Banknote,
+    },
     { id: 'external', label: 'Externo', sub: 'Sin descontar caja', icon: Wallet },
   ]
 

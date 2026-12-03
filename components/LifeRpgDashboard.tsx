@@ -25,6 +25,7 @@ import PhysicalStatusPanel from '@/components/PhysicalStatusPanel'
 import ProgressionChart from '@/components/ProgressionChart'
 import QuickEventModal, {
   type QuickEventPayload,
+  type QuickEventPrefill,
   type QuickModalMode,
 } from '@/components/QuickEventModal'
 import TopBar from '@/components/TopBar'
@@ -37,8 +38,16 @@ import {
 import {
   createClientTxId,
   deleteAssetRow,
+  deleteCustomHabitRow,
+  deleteExpenseTemplateRow,
+  deleteIncomeSourceRow,
+  deleteUserProjectRow,
   fetchSupabaseDashboard,
+  insertCustomHabitRow,
+  insertExpenseTemplateRow,
+  insertIncomeSourceRow,
   insertTransactionRow,
+  insertUserProjectRow,
   persistAssetAdditionAtomic,
   persistDebtCreationAtomic,
   persistDebtPaymentAtomic,
@@ -47,12 +56,15 @@ import {
   persistInitialBalancesAtomic,
   syncProfileProgress,
   updateAssetRow,
+  updateCustomHabitRow,
   updateDebtRow,
+  updateExpenseTemplateRow,
+  updateIncomeSourceRow,
   updatePhysicalStatsRow,
+  updateUserProjectRow,
   upsertDailyFinancialSnapshot,
 } from '@/lib/lifeRpgService'
 import {
-  DEFAULT_USD_ARS_RATE,
   DEMO_USER_ID,
   WEEKLY_WORKOUT_GOAL,
   applyAssetAdditionAccounting,
@@ -62,24 +74,27 @@ import {
   applyXpProgression,
   buildRealProgression,
   calculatePaymentXp,
+  computeFinancialHealthScore,
   computeLifeMetrics,
-  createSyntheticSandboxSnapshot,
+  createEmptyDashboardSnapshot,
   deriveChichaState,
   formatCurrencyAmount,
   formatUsd,
   getDebtRemaining,
-  getEffectiveUsdArsRate,
-  type ExpensePreset,
-  type HabitPreset,
-  type IncomePreset,
+  isRegisteredNumber,
 } from '@/lib/rpgLogic'
 import type {
   CurrencyCode,
+  CustomHabitRow,
   DashboardSnapshot,
   DebtPaymentSource,
   DebtRow,
+  ExpenseTemplateRow,
+  IncomeSourceRow,
+  RecurrenceFrequency,
   TransactionRow,
   TransactionType,
+  UserProjectRow,
 } from '@/types/database'
 import {
   getSupabaseClient,
@@ -88,6 +103,7 @@ import {
 } from '@/utils/supabase/client'
 
 const LEGACY_FALLBACK_USER_ID = DEMO_USER_ID
+const SANDBOX_STORAGE_KEY = 'debt_slayer_sandbox_v1'
 
 interface ToastState {
   id: number
@@ -97,9 +113,9 @@ interface ToastState {
 }
 
 export default function LifeRpgDashboard() {
-  const [data, setData] = useState<DashboardSnapshot>(() => createSyntheticSandboxSnapshot())
-  const [financialHealth, setFinancialHealth] = useState(84)
-  const [energyPct, setEnergyPct] = useState(74)
+  const [data, setData] = useState<DashboardSnapshot>(() => createEmptyDashboardSnapshot())
+  const [healthSessionDelta, setHealthSessionDelta] = useState(0)
+  const [energyPct, setEnergyPct] = useState<number | null>(null)
   const [isSandbox, setIsSandbox] = useState(false)
   const [dbConnected, setDbConnected] = useState(false)
   const [authenticatedOwnerId, setAuthenticatedOwnerId] = useState<string | null>(null)
@@ -116,7 +132,8 @@ export default function LifeRpgDashboard() {
   const [quickModal, setQuickModal] = useState<{
     mode: QuickModalMode
     targetDebt: DebtRow | null
-  }>({ mode: null, targetDebt: null })
+    prefill?: QuickEventPrefill | null
+  }>({ mode: null, targetDebt: null, prefill: null })
 
   const [paymentEffect, setPaymentEffect] = useState<{
     id: number
@@ -134,6 +151,12 @@ export default function LifeRpgDashboard() {
   const [previewStateOverride, setPreviewStateOverride] = useState<ChichaState | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
   const opInFlightRef = useRef(false)
+  const sandboxHydratedRef = useRef(false)
+  const sandboxDirtyRef = useRef(false)
+
+  const markSandboxDirty = useCallback(() => {
+    if (isSandbox) sandboxDirtyRef.current = true
+  }, [isSandbox])
 
   const showToast = useCallback((next: Omit<ToastState, 'id'>) => {
     const id = Date.now()
@@ -159,13 +182,60 @@ export default function LifeRpgDashboard() {
     ? (authenticatedOwnerId ?? '')
     : LEGACY_FALLBACK_USER_ID
 
-  // Hidratación segura: en Preview / Sandbox usa datos sintéticos aislados sin tocar producción.
-  // Si NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true, exige sesión persistente válida del propietario (auth.uid()).
+  // Hidratación segura:
+  // - En Preview / Sandbox inicia una partida completamente vacía y aislada (sin tocar producción).
+  //   Si el usuario creó datos en la Preview, persisten tras recargar vía SANDBOX_STORAGE_KEY hasta pulsar "Reiniciar vacía".
+  // - En Producción carga exclusivamente los datos persistidos en Supabase, sin recurrir a datos sintéticos ni localStorage.
+  // - Si NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true, exige sesión persistente válida del propietario (auth.uid()).
   useEffect(() => {
     const isolated = isIsolatedPreviewMode()
     setIsSandbox(isolated)
 
-    if (isolated || !isSupabaseConfigured()) {
+    if (isolated) {
+      let restored = false
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY)
+          if (raw) {
+            const parsed = JSON.parse(raw) as {
+              data?: Partial<DashboardSnapshot>
+              energyPct?: number | null
+              healthSessionDelta?: number
+            }
+            if (parsed && parsed.data) {
+              const empty = createEmptyDashboardSnapshot()
+              setData({
+                ...empty,
+                ...parsed.data,
+                incomeSources: parsed.data.incomeSources ?? [],
+                projects: parsed.data.projects ?? [],
+                expenseTemplates: parsed.data.expenseTemplates ?? [],
+                customHabits: parsed.data.customHabits ?? [],
+              })
+              setEnergyPct(parsed.energyPct ?? null)
+              setHealthSessionDelta(Number(parsed.healthSessionDelta ?? 0) || 0)
+              restored = true
+            }
+          }
+        } catch {
+          // Si localStorage está corrupto o bloqueado, arranca limpio
+        }
+      }
+      if (!restored) {
+        setData(createEmptyDashboardSnapshot())
+        setEnergyPct(null)
+        setHealthSessionDelta(0)
+      }
+      sandboxHydratedRef.current = true
+      setDbConnected(false)
+      setAuthBlockReason(null)
+      setInitialLoading(false)
+      return
+    }
+
+    if (!isSupabaseConfigured()) {
+      setData(createEmptyDashboardSnapshot())
+      setEnergyPct(null)
       setDbConnected(false)
       setAuthBlockReason(null)
       setInitialLoading(false)
@@ -210,14 +280,23 @@ export default function LifeRpgDashboard() {
         const snapshot = await fetchSupabaseDashboard(targetUserId)
         if (!active) return
         setData(snapshot)
-        setEnergyPct(Math.min(100, 50 + snapshot.physical.sportclub_sessions_week * 10))
+        const hasPhysicalActivity =
+          snapshot.physical.sportclub_sessions_week !== null ||
+          snapshot.transactions.some(
+            (tx) => tx.type === 'workout_checkin' || tx.type === 'habit_xp',
+          )
+        setEnergyPct(
+          hasPhysicalActivity
+            ? Math.min(100, 35 + (snapshot.physical.sportclub_sessions_week ?? 0) * 15)
+            : null,
+        )
         setDbConnected(true)
       } catch (err) {
         console.error('Error al cargar datos de Supabase:', err)
         if (active) {
           setDbConnected(false)
           setSyncError(
-            'No se pudo sincronizar con Supabase en este momento. Mostrando vista local de respaldo sin modificar tus datos.',
+            'No se pudo sincronizar con Supabase en este momento. Verificá tu conexión para cargar tus datos persistidos.',
           )
         }
       } finally {
@@ -243,6 +322,20 @@ export default function LifeRpgDashboard() {
     }
   }, [strictAuthEnabled, authRefreshNonce])
 
+  // Persistencia aislada en Preview/Sandbox SOLO tras acciones reales del usuario
+  useEffect(() => {
+    if (!isSandbox || !sandboxHydratedRef.current || !sandboxDirtyRef.current) return
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(
+        SANDBOX_STORAGE_KEY,
+        JSON.stringify({ data, energyPct, healthSessionDelta }),
+      )
+    } catch {
+      // Ignorar cuota/privacidad de storage en preview
+    }
+  }, [isSandbox, data, energyPct, healthSessionDelta])
+
   const canPersistToDb = canPersistFinancialChange({
     isSandbox,
     dbConnected,
@@ -252,16 +345,21 @@ export default function LifeRpgDashboard() {
   const showStatePreviewControls =
     isSandbox || process.env.NODE_ENV === 'development'
 
-  const bankBalanceUsd = Number(data.profile.bank_balance_usd ?? 0)
-  const cashBalanceUsd = Number(data.profile.cash_balance_usd ?? 0)
-  const usdArsRate = getEffectiveUsdArsRate(data.profile.usd_ars_rate ?? DEFAULT_USD_ARS_RATE)
+  const rawBankUsd = isRegisteredNumber(data.profile.bank_balance_usd)
+    ? Number(data.profile.bank_balance_usd)
+    : null
+  const rawCashUsd = isRegisteredNumber(data.profile.cash_balance_usd)
+    ? Number(data.profile.cash_balance_usd)
+    : null
+  const rawUsdArsRate = isRegisteredNumber(data.profile.usd_ars_rate)
+    ? Number(data.profile.usd_ars_rate)
+    : null
 
-  const metrics = computeLifeMetrics(
-    data.assets,
-    data.debts,
-    data.monthlyTransactions,
-    { bankBalanceUsd, cashBalanceUsd },
-  )
+  const metrics = computeLifeMetrics(data.assets, data.debts, data.monthlyTransactions, {
+    bankBalanceUsd: rawBankUsd,
+    cashBalanceUsd: rawCashUsd,
+  })
+  const financialHealth = computeFinancialHealthScore(metrics, healthSessionDelta)
   const activeDebts = data.debts.filter((d) => getDebtRemaining(d) > 0 && d.is_active)
   const paidDebts = data.debts.filter((d) => getDebtRemaining(d) <= 0 || !d.is_active)
   const orderedDebts = [...activeDebts, ...paidDebts]
@@ -269,6 +367,7 @@ export default function LifeRpgDashboard() {
   const derivedChichaState = deriveChichaState({
     netWorth: metrics.netWorth,
     financialHealth,
+    hasFinancialData: metrics.hasFinancialData,
     recentEvent: eventFeedback?.kind ?? null,
   })
 
@@ -276,7 +375,12 @@ export default function LifeRpgDashboard() {
     type: TransactionType,
     amount: number,
     description: string,
-    extra?: { currency?: CurrencyCode; original_amount?: number; payment_source?: string },
+    extra?: {
+      currency?: CurrencyCode
+      original_amount?: number
+      payment_source?: string
+      project_id?: string | null
+    },
   ): TransactionRow => ({
     id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     user_id: activeUserId || DEMO_USER_ID,
@@ -313,12 +417,13 @@ export default function LifeRpgDashboard() {
 
   // 0. SALDOS INICIALES (Banco, Efectivo y Cotización — sin contar como ingresos del mes)
   const handleSaveInitialBalances = async (payload: {
-    bankBalanceUsd: number
-    cashBalanceUsd: number
-    usdArsRate: number
+    bankBalanceUsd: number | null
+    cashBalanceUsd: number | null
+    usdArsRate: number | null
     note: string
   }) => {
     if (opInFlightRef.current) return
+    markSandboxDirty()
     setInitialSetupOpen(false)
     const clientTxId = createClientTxId('init')
     const nextProfile = {
@@ -327,11 +432,9 @@ export default function LifeRpgDashboard() {
       cash_balance_usd: payload.cashBalanceUsd,
       usd_ars_rate: payload.usdArsRate,
     }
-    const newTx = appendLocalTx(
-      'initial_balance',
-      Math.round((payload.bankBalanceUsd + payload.cashBalanceUsd) * 100) / 100,
-      payload.note,
-    )
+    const liquidityAmount =
+      Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
+    const newTx = appendLocalTx('initial_balance', liquidityAmount, payload.note)
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
@@ -341,20 +444,29 @@ export default function LifeRpgDashboard() {
 
     setData((prev) => ({
       ...prev,
-      profile: { ...nextProfile, net_worth: nextMetrics.netWorth },
+      profile: {
+        ...nextProfile,
+        net_worth: nextMetrics.hasFinancialData ? nextMetrics.netWorth : null,
+      },
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     showToast({
       tone: 'income',
-      title: `Liquidez actualizada: ${formatUsd(nextMetrics.totalLiquidity)}`,
+      title: nextMetrics.hasLiquidityRegistered
+        ? `Liquidez actualizada: ${formatUsd(nextMetrics.totalLiquidity)}`
+        : 'Cotización USD/ARS guardada',
       subtitle: 'Saldos iniciales registrados sin sumarse como ingresos del mes',
     })
 
@@ -382,173 +494,430 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  // 1. INGRESOS MENSUALES (suma a liquidez en Banco y al flujo mensual)
-  const handleTriggerIncomePreset = async (preset: IncomePreset, customAmount?: number) => {
-    if (opInFlightRef.current) return
-    const clientTxId = createClientTxId('inc')
-    const amountUsd = Math.max(1, Math.round(customAmount ?? preset.defaultAmountUsd))
-    const txType: TransactionType =
-      preset.category === 'fixed' ? 'income_fixed' : 'income_variable'
-    const xpGain = preset.xpReward
-    const { level: nextLevel, xp: nextXp, leveledUp } = applyXpProgression(
-      data.profile.current_level,
-      data.profile.current_xp,
-      xpGain,
-    )
+  // 1. CATÁLOGOS PERSONALIZADOS DEL USUARIO (crear/editar/eliminar NUNCA genera cobros ni descuenta caja)
+  const handleSaveIncomeSource = async (payload: {
+    id?: string
+    name: string
+    amount: number
+    currency: CurrencyCode
+    frequency: RecurrenceFrequency
+  }) => {
+    markSandboxDirty()
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        incomeSources: prev.incomeSources.map((s) =>
+          s.id === payload.id
+            ? {
+                ...s,
+                name: payload.name,
+                amount: payload.amount,
+                currency: payload.currency,
+                frequency: payload.frequency,
+              }
+            : s,
+        ),
+      }))
+      showToast({
+        tone: 'income',
+        title: `Fuente actualizada: ${payload.name}`,
+        subtitle: 'Guardada sin registrar cobro automático',
+      })
+      if (canPersistToDb) {
+        try {
+          await updateIncomeSourceRow(payload.id, {
+            name: payload.name,
+            amount: payload.amount,
+            currency: payload.currency,
+            frequency: payload.frequency,
+          })
+        } catch (err) {
+          console.error('Error actualizando fuente de ingreso:', err)
+        }
+      }
+      return
+    }
 
-    const updatedProfile = applyLiquidityDelta(data.profile, 'bank', amountUsd)
-    const txDesc = `+${formatUsd(amountUsd)} Ingreso (Banco) · ${preset.label} (${preset.subtitle}) +${xpGain} experiencia`
-    const newTx = appendLocalTx(txType, amountUsd, txDesc, {
-      currency: 'USD',
-      original_amount: amountUsd,
-      payment_source: 'bank',
-    })
-    const nextMonthly = [newTx, ...data.monthlyTransactions]
-    const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(data.assets, data.debts, nextMonthly, {
-      bankBalanceUsd: updatedProfile.bank_balance_usd,
-      cashBalanceUsd: updatedProfile.cash_balance_usd,
-    })
-
-    setFinancialHealth((h) => Math.min(100, h + 4))
-    setData((prev) => ({
-      ...prev,
-      profile: {
-        ...updatedProfile,
-        current_level: nextLevel,
-        current_xp: nextXp,
-        net_worth: nextMetrics.netWorth,
-      },
-      transactions: nextTransactions,
-      monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
-    }))
-
-    triggerEventFeedback(
-      leveledUp ? 'levelUp' : 'positive',
-      leveledUp
-        ? `¡Nivel ${nextLevel}! +${formatUsd(amountUsd)}`
-        : `+${formatUsd(amountUsd)} · +${xpGain} exp.`,
-    )
+    const tempRow: IncomeSourceRow = {
+      id: `incsrc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: activeUserId || DEMO_USER_ID,
+      name: payload.name,
+      amount: payload.amount,
+      currency: payload.currency,
+      frequency: payload.frequency,
+      created_at: new Date().toISOString(),
+    }
+    setData((prev) => ({ ...prev, incomeSources: [tempRow, ...prev.incomeSources] }))
     showToast({
-      tone: leveledUp ? 'levelUp' : 'income',
-      title: leveledUp
-        ? `¡Subiste a Nivel ${nextLevel}!`
-        : `Ingreso registrado: +${formatUsd(amountUsd)}`,
-      subtitle: `${preset.label} · Acreditado en Banco · +${xpGain} experiencia`,
+      tone: 'income',
+      title: `Fuente creada: ${payload.name}`,
+      subtitle: 'Usá «Registrar cobro» cuando efectivamente recibas el dinero',
     })
 
     if (canPersistToDb) {
-      opInFlightRef.current = true
-      setSyncing(true)
-      setSyncError(null)
       try {
-        await persistIncomeAtomic(activeUserId, {
-          account: 'bank',
-          amountUsd,
-          txType,
-          nextLevel,
-          nextXp,
-          bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
-          cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
-          totalAssets: nextMetrics.totalAssets,
-          totalDebt: nextMetrics.totalDebt,
-          netWorth: nextMetrics.netWorth,
-          description: txDesc,
-          currency: 'USD',
-          originalAmount: amountUsd,
-          clientTxId,
+        const saved = await insertIncomeSourceRow(activeUserId, {
+          name: payload.name,
+          amount: payload.amount,
+          currency: payload.currency,
+          frequency: payload.frequency,
         })
+        if (saved) {
+          setData((prev) => ({
+            ...prev,
+            incomeSources: prev.incomeSources.map((s) => (s.id === tempRow.id ? saved : s)),
+          }))
+        }
       } catch (err) {
-        await recoverSnapshotOnSyncError('ingreso', err)
-      } finally {
-        setSyncing(false)
-        opInFlightRef.current = false
+        console.error('Error guardando fuente de ingreso:', err)
       }
     }
   }
 
-  // 2. GASTOS COTIDIANOS (descuenta de liquidez en Banco una sola vez)
-  const handleTriggerExpensePreset = async (preset: ExpensePreset) => {
-    if (opInFlightRef.current) return
-    const clientTxId = createClientTxId('exp')
-    const acc = applyExpenseAccounting({
-      profile: data.profile,
-      debts: data.debts,
-      amountUsd: preset.amountUsd,
-      source: 'bank',
-    })
-    const txDesc = `-${formatUsd(preset.amountUsd)} Gasto (Banco) · ${preset.label} (${preset.detail})`
-    const newTx = appendLocalTx('ant_expense', preset.amountUsd, txDesc, {
-      currency: 'USD',
-      original_amount: preset.amountUsd,
-      payment_source: 'bank',
-    })
-    const nextMonthly = [newTx, ...data.monthlyTransactions]
-    const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
-    const nextMetrics = computeLifeMetrics(data.assets, acc.debts, nextMonthly, {
-      bankBalanceUsd: acc.profile.bank_balance_usd,
-      cashBalanceUsd: acc.profile.cash_balance_usd,
-    })
-
-    setFinancialHealth((h) => Math.max(5, h - preset.healthImpact))
+  const handleDeleteIncomeSource = async (id: string) => {
+    markSandboxDirty()
     setData((prev) => ({
       ...prev,
-      profile: {
-        ...acc.profile,
-        net_worth: nextMetrics.netWorth,
-      },
-      transactions: nextTransactions,
-      monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      incomeSources: prev.incomeSources.filter((s) => s.id !== id),
     }))
+    if (canPersistToDb) {
+      try {
+        await deleteIncomeSourceRow(id)
+      } catch (err) {
+        console.error('Error eliminando fuente de ingreso:', err)
+      }
+    }
+  }
 
-    triggerEventFeedback(
-      'warning',
-      `-${formatUsd(preset.amountUsd)} · -${preset.healthImpact} salud financiera`,
-    )
+  const handleSaveProject = async (payload: {
+    id?: string
+    name: string
+    description: string
+  }) => {
+    markSandboxDirty()
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === payload.id
+            ? { ...p, name: payload.name, description: payload.description || null }
+            : p,
+        ),
+      }))
+      showToast({
+        tone: 'income',
+        title: `Proyecto actualizado: ${payload.name}`,
+        subtitle: 'Cambios guardados',
+      })
+      if (canPersistToDb) {
+        try {
+          await updateUserProjectRow(payload.id, {
+            name: payload.name,
+            description: payload.description || null,
+          })
+        } catch (err) {
+          console.error('Error actualizando proyecto:', err)
+        }
+      }
+      return
+    }
+
+    const tempProject: UserProjectRow = {
+      id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: activeUserId || DEMO_USER_ID,
+      name: payload.name,
+      description: payload.description || null,
+      status: 'active',
+      created_at: new Date().toISOString(),
+    }
+    setData((prev) => ({ ...prev, projects: [tempProject, ...prev.projects] }))
     showToast({
-      tone: 'warning',
-      title: `Gasto registrado: -${formatUsd(preset.amountUsd)}`,
-      subtitle: `${preset.label} · Descontado de Banco`,
+      tone: 'income',
+      title: `Proyecto creado: ${payload.name}`,
+      subtitle: 'Registrá cobros reales desde la tarjeta del proyecto',
     })
 
     if (canPersistToDb) {
-      opInFlightRef.current = true
-      setSyncing(true)
-      setSyncError(null)
       try {
-        await persistExpenseAtomic(activeUserId, {
-          source: 'bank',
-          amountUsd: preset.amountUsd,
-          txType: 'ant_expense',
-          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
-          totalAssets: nextMetrics.totalAssets,
-          totalDebt: nextMetrics.totalDebt,
-          netWorth: nextMetrics.netWorth,
-          description: txDesc,
-          currency: 'USD',
-          originalAmount: preset.amountUsd,
-          clientTxId,
+        const saved = await insertUserProjectRow(activeUserId, {
+          name: payload.name,
+          description: payload.description || null,
         })
+        if (saved) {
+          setData((prev) => ({
+            ...prev,
+            projects: prev.projects.map((p) => (p.id === tempProject.id ? saved : p)),
+          }))
+        }
       } catch (err) {
-        await recoverSnapshotOnSyncError('gasto', err)
-      } finally {
-        setSyncing(false)
-        opInFlightRef.current = false
+        console.error('Error guardando proyecto:', err)
       }
     }
+  }
+
+  const handleToggleArchiveProject = async (project: UserProjectRow) => {
+    markSandboxDirty()
+    const nextStatus = project.status === 'archived' ? 'active' : 'archived'
+    setData((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === project.id ? { ...p, status: nextStatus } : p)),
+    }))
+    if (canPersistToDb) {
+      try {
+        await updateUserProjectRow(project.id, { status: nextStatus })
+      } catch (err) {
+        console.error('Error archivando proyecto:', err)
+      }
+    }
+  }
+
+  const handleDeleteProject = async (id: string) => {
+    markSandboxDirty()
+    setData((prev) => ({
+      ...prev,
+      projects: prev.projects.filter((p) => p.id !== id),
+    }))
+    if (canPersistToDb) {
+      try {
+        await deleteUserProjectRow(id)
+      } catch (err) {
+        console.error('Error eliminando proyecto:', err)
+      }
+    }
+  }
+
+  const handleSaveExpenseTemplate = async (payload: {
+    id?: string
+    kind: 'variable' | 'fixed'
+    name: string
+    amount: number
+    currency: CurrencyCode
+    frequency?: RecurrenceFrequency | null
+    due_day?: number | null
+    category?: string | null
+  }) => {
+    markSandboxDirty()
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        expenseTemplates: prev.expenseTemplates.map((t) =>
+          t.id === payload.id
+            ? {
+                ...t,
+                name: payload.name,
+                amount: payload.amount,
+                currency: payload.currency,
+                frequency: payload.frequency ?? null,
+                due_day: payload.due_day ?? null,
+                category: payload.category ?? null,
+              }
+            : t,
+        ),
+      }))
+      showToast({
+        tone: 'income',
+        title: `${payload.kind === 'fixed' ? 'Gasto fijo' : 'Acceso rápido'} actualizado`,
+        subtitle: `${payload.name} · Sin descuento automático de caja`,
+      })
+      if (canPersistToDb) {
+        try {
+          await updateExpenseTemplateRow(payload.id, {
+            name: payload.name,
+            amount: payload.amount,
+            currency: payload.currency,
+            frequency: payload.frequency ?? null,
+            due_day: payload.due_day ?? null,
+            category: payload.category ?? null,
+          })
+        } catch (err) {
+          console.error('Error actualizando plantilla de gasto:', err)
+        }
+      }
+      return
+    }
+
+    const tempTpl: ExpenseTemplateRow = {
+      id: `exptpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: activeUserId || DEMO_USER_ID,
+      kind: payload.kind,
+      name: payload.name,
+      amount: payload.amount,
+      currency: payload.currency,
+      frequency: payload.frequency ?? null,
+      due_day: payload.due_day ?? null,
+      category: payload.category ?? null,
+      created_at: new Date().toISOString(),
+    }
+    setData((prev) => ({
+      ...prev,
+      expenseTemplates: [tempTpl, ...prev.expenseTemplates],
+    }))
+    showToast({
+      tone: 'income',
+      title: `${payload.kind === 'fixed' ? 'Gasto fijo guardado' : 'Acceso rápido creado'}: ${payload.name}`,
+      subtitle: 'No descuenta dinero hasta que confirmes el movimiento',
+    })
+
+    if (canPersistToDb) {
+      try {
+        const saved = await insertExpenseTemplateRow(activeUserId, {
+          kind: payload.kind,
+          name: payload.name,
+          amount: payload.amount,
+          currency: payload.currency,
+          frequency: payload.frequency ?? null,
+          due_day: payload.due_day ?? null,
+          category: payload.category ?? null,
+        })
+        if (saved) {
+          setData((prev) => ({
+            ...prev,
+            expenseTemplates: prev.expenseTemplates.map((t) => (t.id === tempTpl.id ? saved : t)),
+          }))
+        }
+      } catch (err) {
+        console.error('Error guardando plantilla de gasto:', err)
+      }
+    }
+  }
+
+  const handleDeleteExpenseTemplate = async (id: string) => {
+    markSandboxDirty()
+    setData((prev) => ({
+      ...prev,
+      expenseTemplates: prev.expenseTemplates.filter((t) => t.id !== id),
+    }))
+    if (canPersistToDb) {
+      try {
+        await deleteExpenseTemplateRow(id)
+      } catch (err) {
+        console.error('Error eliminando plantilla de gasto:', err)
+      }
+    }
+  }
+
+  const handleSaveCustomHabit = async (payload: {
+    id?: string
+    name: string
+    counts_as_workout: boolean
+    xp_reward: number
+  }) => {
+    markSandboxDirty()
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        customHabits: prev.customHabits.map((h) =>
+          h.id === payload.id
+            ? {
+                ...h,
+                name: payload.name,
+                counts_as_workout: payload.counts_as_workout,
+                xp_reward: payload.xp_reward,
+              }
+            : h,
+        ),
+      }))
+      if (canPersistToDb) {
+        try {
+          await updateCustomHabitRow(payload.id, {
+            name: payload.name,
+            counts_as_workout: payload.counts_as_workout,
+            xp_reward: payload.xp_reward,
+          })
+        } catch (err) {
+          console.error('Error actualizando hábito personalizado:', err)
+        }
+      }
+      return
+    }
+
+    const tempHabit: CustomHabitRow = {
+      id: `hab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: activeUserId || DEMO_USER_ID,
+      name: payload.name,
+      counts_as_workout: payload.counts_as_workout,
+      xp_reward: payload.xp_reward,
+      created_at: new Date().toISOString(),
+    }
+    setData((prev) => ({ ...prev, customHabits: [tempHabit, ...prev.customHabits] }))
+    showToast({
+      tone: 'habit',
+      title: `Hábito guardado: ${payload.name}`,
+      subtitle: 'Tocá «Registrar» cuando realices esta actividad',
+    })
+
+    if (canPersistToDb) {
+      try {
+        const saved = await insertCustomHabitRow(activeUserId, {
+          name: payload.name,
+          counts_as_workout: payload.counts_as_workout,
+          xp_reward: payload.xp_reward,
+        })
+        if (saved) {
+          setData((prev) => ({
+            ...prev,
+            customHabits: prev.customHabits.map((h) => (h.id === tempHabit.id ? saved : h)),
+          }))
+        }
+      } catch (err) {
+        console.error('Error guardando hábito personalizado:', err)
+      }
+    }
+  }
+
+  const handleDeleteCustomHabit = async (id: string) => {
+    markSandboxDirty()
+    setData((prev) => ({
+      ...prev,
+      customHabits: prev.customHabits.filter((h) => h.id !== id),
+    }))
+    if (canPersistToDb) {
+      try {
+        await deleteCustomHabitRow(id)
+      } catch (err) {
+        console.error('Error eliminando hábito personalizado:', err)
+      }
+    }
+  }
+
+  // 2. CONFIRMACIÓN INDEPENDIENTE DE COBROS / GASTOS DESDE CATÁLOGOS DEL USUARIO
+  const handleRecordIncomeFromSource = (source: IncomeSourceRow) => {
+    setQuickModal({
+      mode: 'income',
+      targetDebt: null,
+      prefill: {
+        label: source.name,
+        amount: source.amount,
+        currency: source.currency,
+        txCategory: 'fixed',
+      },
+    })
+  }
+
+  const handleRecordIncomeForProject = (project: UserProjectRow) => {
+    setQuickModal({
+      mode: 'income',
+      targetDebt: null,
+      prefill: {
+        label: project.name,
+        projectId: project.id,
+        projectName: project.name,
+        txCategory: 'variable',
+      },
+    })
+  }
+
+  const handleRecordExpenseFromTemplate = (template: ExpenseTemplateRow) => {
+    setQuickModal({
+      mode: 'expense',
+      targetDebt: null,
+      prefill: {
+        label: template.name,
+        amount: template.amount,
+        currency: template.currency,
+        txCategory: template.kind,
+      },
+    })
   }
 
   // 3. PAGO DE DEUDA (partida doble: reduce deuda Y descuenta liquidez si sale de Banco/Efectivo)
@@ -564,6 +933,7 @@ export default function LifeRpgDashboard() {
     note: string
   }) => {
     if (opInFlightRef.current) return
+    markSandboxDirty()
     const clientTxId = createClientTxId('pay')
     const acc = applyDebtPaymentAccounting({
       profile: data.profile,
@@ -599,7 +969,7 @@ export default function LifeRpgDashboard() {
 
     const updatedDebt = acc.debts.find((d) => d.id === debtId)
 
-    setFinancialHealth((h) => Math.min(100, h + 5))
+    setHealthSessionDelta((d) => Math.min(25, d + 5))
     setData((prev) => ({
       ...prev,
       profile: {
@@ -611,12 +981,16 @@ export default function LifeRpgDashboard() {
       debts: acc.debts,
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     setSelectedDebt(null)
@@ -652,8 +1026,8 @@ export default function LifeRpgDashboard() {
           debtIsActive: updatedDebt.is_active,
           nextLevel,
           nextXp,
-          bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-          cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+          bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
+          cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
           totalAssets: nextMetrics.totalAssets,
           totalDebt: nextMetrics.totalDebt,
           netWorth: nextMetrics.netWorth,
@@ -669,29 +1043,34 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  // 4. HÁBITOS POSITIVOS (ESTADO FÍSICO)
-  const handleTriggerHabit = async (habit: HabitPreset) => {
-    const nextSessions = habit.countsAsSportClub
-      ? data.physical.sportclub_sessions_week + 1
+  // 4. HÁBITOS PERSONALIZADOS (ESTADO FÍSICO)
+  const handleTriggerCustomHabit = async (habit: CustomHabitRow) => {
+    markSandboxDirty()
+    const currentSessions = data.physical.sportclub_sessions_week ?? 0
+    const nextSessions = habit.counts_as_workout
+      ? currentSessions + 1
       : data.physical.sportclub_sessions_week
-    const hitWeeklyGoal = habit.countsAsSportClub && nextSessions === WEEKLY_WORKOUT_GOAL
-    const totalXp = habit.xpReward + (hitWeeklyGoal ? 150 : 0)
+    const hitWeeklyGoal =
+      habit.counts_as_workout && nextSessions !== null && nextSessions === WEEKLY_WORKOUT_GOAL
+    const totalXp = habit.xp_reward + (hitWeeklyGoal ? 150 : 0)
 
     const { level: nextLevel, xp: nextXp, leveledUp } = applyXpProgression(
       data.profile.current_level,
       data.profile.current_xp,
       totalXp,
     )
-    const nextEnergy = Math.min(100, energyPct + habit.energyBoost)
-    const txType: TransactionType = habit.countsAsSportClub ? 'workout_checkin' : 'habit_xp'
+    const nextEnergy = Math.min(100, (energyPct ?? 30) + 10)
+    const txType: TransactionType = habit.counts_as_workout ? 'workout_checkin' : 'habit_xp'
     const txDesc = hitWeeklyGoal
-      ? `+${totalXp} experiencia · ${habit.label} (${nextSessions}/${WEEKLY_WORKOUT_GOAL} meta semanal cumplida)`
-      : `+${totalXp} experiencia · ${habit.label}`
+      ? `+${totalXp} experiencia · ${habit.name} (${nextSessions}/${WEEKLY_WORKOUT_GOAL} meta semanal cumplida)`
+      : `+${totalXp} experiencia · ${habit.name}`
 
     const newTx = appendLocalTx(txType, totalXp, txDesc)
 
     setEnergyPct(nextEnergy)
-    setFinancialHealth((h) => Math.min(100, h + habit.healthBoost))
+    if (metrics.hasFinancialData) {
+      setHealthSessionDelta((d) => Math.min(25, d + 5))
+    }
     setData((prev) => ({
       ...prev,
       profile: {
@@ -709,12 +1088,14 @@ export default function LifeRpgDashboard() {
 
     triggerEventFeedback(
       leveledUp ? 'levelUp' : 'positive',
-      leveledUp ? `¡Nivel ${nextLevel}! +${totalXp} exp.` : `${habit.shortLabel} (+${totalXp} exp.)`,
+      leveledUp ? `¡Nivel ${nextLevel}! +${totalXp} exp.` : `${habit.name} (+${totalXp} exp.)`,
     )
     showToast({
       tone: leveledUp ? 'levelUp' : 'habit',
-      title: leveledUp ? `¡Subiste a Nivel ${nextLevel}!` : `${habit.shortLabel} (+${totalXp} exp.)`,
-      subtitle: `Energía al ${nextEnergy}% · Salud financiera +${habit.healthBoost}`,
+      title: leveledUp ? `¡Subiste a Nivel ${nextLevel}!` : `${habit.name} (+${totalXp} exp.)`,
+      subtitle: metrics.hasFinancialData
+        ? `Energía al ${nextEnergy}% · Salud financiera +5`
+        : `Energía al ${nextEnergy}% · +${totalXp} experiencia`,
     })
 
     if (canPersistToDb) {
@@ -729,11 +1110,21 @@ export default function LifeRpgDashboard() {
           syncProfileProgress(activeUserId, {
             current_level: nextLevel,
             current_xp: nextXp,
-            net_worth: metrics.netWorth,
+            net_worth: metrics.hasFinancialData ? metrics.netWorth : null,
           }),
         ]
-        if (habit.countsAsSportClub) {
-          ops.push(updatePhysicalStatsRow(data.physical.id, { sportclub_sessions_week: nextSessions }))
+        if (habit.counts_as_workout && nextSessions !== null) {
+          ops.push(
+            updatePhysicalStatsRow(
+              data.physical.id,
+              { sportclub_sessions_week: nextSessions },
+              activeUserId,
+            ).then((savedId) => {
+              if (savedId && !data.physical.id) {
+                setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
+              }
+            }),
+          )
         }
         await Promise.all(ops)
       } catch (err) {
@@ -750,8 +1141,9 @@ export default function LifeRpgDashboard() {
     payload: QuickEventPayload,
   ) => {
     if (opInFlightRef.current) return
+    markSandboxDirty()
     const clientTxId = createClientTxId(mode)
-    setQuickModal({ mode: null, targetDebt: null })
+    setQuickModal({ mode: null, targetDebt: null, prefill: null })
     const currencyNote =
       payload.currency === 'ARS'
         ? ` (${formatCurrencyAmount(payload.originalAmount, 'ARS')})`
@@ -810,12 +1202,16 @@ export default function LifeRpgDashboard() {
         assets: acc.assets,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback(
@@ -842,8 +1238,8 @@ export default function LifeRpgDashboard() {
             funding,
             nextLevel,
             nextXp,
-            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
+            cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
@@ -893,12 +1289,12 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
-        bankBalanceUsd,
-        cashBalanceUsd,
+        bankBalanceUsd: rawBankUsd,
+        cashBalanceUsd: rawCashUsd,
       })
 
       if (!payload.isInitialDebt) {
-        setFinancialHealth((h) => Math.max(5, h - 10))
+        setHealthSessionDelta((d) => Math.max(-40, d - 10))
       }
       setData((prev) => ({
         ...prev,
@@ -906,12 +1302,16 @@ export default function LifeRpgDashboard() {
         debts: updatedDebts,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback('warning', `Deuda: ${formatUsd(payload.amountUsd)}`)
@@ -933,8 +1333,8 @@ export default function LifeRpgDashboard() {
             currency: payload.currency,
             originalAmount: payload.originalAmount,
             txType,
-            bankBalanceUsd,
-            cashBalanceUsd,
+            bankBalanceUsd: rawBankUsd,
+            cashBalanceUsd: rawCashUsd,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
@@ -976,23 +1376,27 @@ export default function LifeRpgDashboard() {
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
       const nextMetrics = computeLifeMetrics(data.assets, updatedDebts, nextMonthly, {
-        bankBalanceUsd,
-        cashBalanceUsd,
+        bankBalanceUsd: rawBankUsd,
+        cashBalanceUsd: rawCashUsd,
       })
 
-      setFinancialHealth((h) => Math.max(5, h - 10))
+      setHealthSessionDelta((d) => Math.max(-40, d - 10))
       setData((prev) => ({
         ...prev,
         profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
         debts: updatedDebts,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       setPaymentEffect({
@@ -1048,13 +1452,20 @@ export default function LifeRpgDashboard() {
         xpGain,
       )
       const updatedProfile = applyLiquidityDelta(data.profile, account, payload.amountUsd)
-      const source = payload.label.trim() || 'Ingreso extra'
+      const source = payload.label.trim() || 'Ingreso registrado'
       const accLabel = account === 'bank' ? 'Banco' : 'Efectivo'
+      const txType: TransactionType =
+        payload.txCategory === 'fixed'
+          ? 'income_fixed'
+          : payload.txCategory === 'variable'
+            ? 'income_variable'
+            : 'extra_income'
       const txDesc = `+${formatUsd(payload.amountUsd)}${currencyNote} Ingreso (${accLabel}) · ${source} (+${xpGain} experiencia)`
-      const newTx = appendLocalTx('extra_income', payload.amountUsd, txDesc, {
+      const newTx = appendLocalTx(txType, payload.amountUsd, txDesc, {
         currency: payload.currency,
         original_amount: payload.originalAmount,
         payment_source: account,
+        project_id: payload.projectId ?? null,
       })
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
@@ -1073,12 +1484,16 @@ export default function LifeRpgDashboard() {
         },
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback(
@@ -1099,17 +1514,18 @@ export default function LifeRpgDashboard() {
           await persistIncomeAtomic(activeUserId, {
             account,
             amountUsd: payload.amountUsd,
-            txType: 'extra_income',
+            txType,
             nextLevel,
             nextXp,
-            bankBalanceUsd: Number(updatedProfile.bank_balance_usd ?? 0),
-            cashBalanceUsd: Number(updatedProfile.cash_balance_usd ?? 0),
+            bankBalanceUsd: updatedProfile.bank_balance_usd ?? null,
+            cashBalanceUsd: updatedProfile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
             description: txDesc,
             currency: payload.currency,
             originalAmount: payload.originalAmount,
+            projectId: payload.projectId ?? null,
             clientTxId,
           })
         } catch (err) {
@@ -1155,19 +1571,23 @@ export default function LifeRpgDashboard() {
         cashBalanceUsd: acc.profile.cash_balance_usd,
       })
 
-      setFinancialHealth((h) => Math.max(5, h - impact))
+      setHealthSessionDelta((d) => Math.max(-40, d - impact))
       setData((prev) => ({
         ...prev,
         profile: { ...acc.profile, net_worth: nextMetrics.netWorth },
         debts: acc.debts,
         transactions: nextTransactions,
         monthlyTransactions: nextMonthly,
-        progression: buildRealProgression(prev.snapshots, {
-          liquidityUsd: nextMetrics.totalLiquidity,
-          assetsUsd: nextMetrics.totalAssets,
-          debtsUsd: nextMetrics.totalDebt,
-          netWorthUsd: nextMetrics.netWorth,
-        }),
+        progression: buildRealProgression(
+          prev.snapshots,
+          {
+            liquidityUsd: nextMetrics.totalLiquidity,
+            assetsUsd: nextMetrics.totalAssets,
+            debtsUsd: nextMetrics.totalDebt,
+            netWorthUsd: nextMetrics.netWorth,
+          },
+          nextMetrics.hasFinancialData,
+        ),
       }))
 
       triggerEventFeedback('warning', `-${formatUsd(payload.amountUsd)} · -${impact} salud`)
@@ -1188,8 +1608,8 @@ export default function LifeRpgDashboard() {
             cardNextTotal: acc.usedCard ? targetCard?.total_amount : undefined,
             amountUsd: payload.amountUsd,
             txType,
-            bankBalanceUsd: Number(acc.profile.bank_balance_usd ?? 0),
-            cashBalanceUsd: Number(acc.profile.cash_balance_usd ?? 0),
+            bankBalanceUsd: acc.profile.bank_balance_usd ?? null,
+            cashBalanceUsd: acc.profile.cash_balance_usd ?? null,
             totalAssets: nextMetrics.totalAssets,
             totalDebt: nextMetrics.totalDebt,
             netWorth: nextMetrics.netWorth,
@@ -1210,6 +1630,7 @@ export default function LifeRpgDashboard() {
 
   // 6. EDICIÓN Y BAJA DE ACTIVOS
   const handleUpdateAssetValue = async (assetId: string, newValue: number) => {
+    markSandboxDirty()
     const target = data.assets.find((a) => a.id === assetId)
     if (!target) return
     const updatedAssets = data.assets.map((a) =>
@@ -1220,8 +1641,8 @@ export default function LifeRpgDashboard() {
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
-      bankBalanceUsd,
-      cashBalanceUsd,
+      bankBalanceUsd: rawBankUsd,
+      cashBalanceUsd: rawCashUsd,
     })
 
     setData((prev) => ({
@@ -1230,12 +1651,16 @@ export default function LifeRpgDashboard() {
       assets: updatedAssets,
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     if (canPersistToDb) {
@@ -1265,6 +1690,7 @@ export default function LifeRpgDashboard() {
   }
 
   const handleDeleteAsset = async (assetId: string) => {
+    markSandboxDirty()
     const target = data.assets.find((a) => a.id === assetId)
     if (!target) return
     const updatedAssets = data.assets.filter((a) => a.id !== assetId)
@@ -1273,22 +1699,29 @@ export default function LifeRpgDashboard() {
     const nextMonthly = [newTx, ...data.monthlyTransactions]
     const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
     const nextMetrics = computeLifeMetrics(updatedAssets, data.debts, nextMonthly, {
-      bankBalanceUsd,
-      cashBalanceUsd,
+      bankBalanceUsd: rawBankUsd,
+      cashBalanceUsd: rawCashUsd,
     })
 
     setData((prev) => ({
       ...prev,
-      profile: { ...prev.profile, net_worth: nextMetrics.netWorth },
+      profile: {
+        ...prev.profile,
+        net_worth: nextMetrics.hasFinancialData ? nextMetrics.netWorth : null,
+      },
       assets: updatedAssets,
       transactions: nextTransactions,
       monthlyTransactions: nextMonthly,
-      progression: buildRealProgression(prev.snapshots, {
-        liquidityUsd: nextMetrics.totalLiquidity,
-        assetsUsd: nextMetrics.totalAssets,
-        debtsUsd: nextMetrics.totalDebt,
-        netWorthUsd: nextMetrics.netWorth,
-      }),
+      progression: buildRealProgression(
+        prev.snapshots,
+        {
+          liquidityUsd: nextMetrics.totalLiquidity,
+          assetsUsd: nextMetrics.totalAssets,
+          debtsUsd: nextMetrics.totalDebt,
+          netWorthUsd: nextMetrics.netWorth,
+        },
+        nextMetrics.hasFinancialData,
+      ),
     }))
 
     if (canPersistToDb) {
@@ -1296,7 +1729,9 @@ export default function LifeRpgDashboard() {
       try {
         await Promise.all([
           deleteAssetRow(assetId),
-          syncProfileProgress(activeUserId, { net_worth: nextMetrics.netWorth }),
+          syncProfileProgress(activeUserId, {
+            net_worth: nextMetrics.hasFinancialData ? nextMetrics.netWorth : null,
+          }),
           insertTransactionRow(activeUserId, {
             type: 'asset_removed',
             amount: target.value_amount,
@@ -1318,8 +1753,9 @@ export default function LifeRpgDashboard() {
   }
 
   const handleResetWeek = async () => {
-    setEnergyPct((prev) => Math.max(50, prev - 15))
-    const txDesc = `Nueva semana SportClub iniciada (0/${WEEKLY_WORKOUT_GOAL} sesiones)`
+    markSandboxDirty()
+    setEnergyPct((prev) => (prev === null ? 0 : Math.max(20, prev - 15)))
+    const txDesc = `Nueva semana de entrenamientos iniciada (0/${WEEKLY_WORKOUT_GOAL} sesiones)`
     const newTx = appendLocalTx('workout_checkin', 0, txDesc)
     setData((prev) => ({
       ...prev,
@@ -1330,7 +1766,14 @@ export default function LifeRpgDashboard() {
 
     if (canPersistToDb) {
       try {
-        await updatePhysicalStatsRow(data.physical.id, { sportclub_sessions_week: 0 })
+        const savedId = await updatePhysicalStatsRow(
+          data.physical.id,
+          { sportclub_sessions_week: 0 },
+          activeUserId,
+        )
+        if (savedId && !data.physical.id) {
+          setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
+        }
       } catch (err) {
         console.error('Error reiniciando semana física:', err)
       }
@@ -1338,6 +1781,7 @@ export default function LifeRpgDashboard() {
   }
 
   const handleUpdateWeight = async (currentKg: number, targetKg: number) => {
+    markSandboxDirty()
     const txDesc = `Peso actualizado: ${currentKg.toFixed(1)} kg (Objetivo: ${targetKg.toFixed(1)} kg)`
     const newTx = appendLocalTx('weight_update', currentKg, txDesc)
     setData((prev) => ({
@@ -1355,17 +1799,24 @@ export default function LifeRpgDashboard() {
     if (canPersistToDb) {
       setSyncing(true)
       try {
-        await Promise.all([
-          updatePhysicalStatsRow(data.physical.id, {
-            weight_kg: currentKg,
-            target_weight_kg: targetKg,
-          }),
+        const [savedId] = await Promise.all([
+          updatePhysicalStatsRow(
+            data.physical.id,
+            {
+              weight_kg: currentKg,
+              target_weight_kg: targetKg,
+            },
+            activeUserId,
+          ),
           insertTransactionRow(activeUserId, {
             type: 'weight_update',
             amount: currentKg,
             description: txDesc,
           }),
         ])
+        if (savedId && !data.physical.id) {
+          setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
+        }
       } catch (err) {
         console.error('Error actualizando peso:', err)
       } finally {
@@ -1389,6 +1840,9 @@ export default function LifeRpgDashboard() {
         availableMoney={metrics.availableMoney}
         totalDebt={metrics.totalDebt}
         netWorth={metrics.netWorth}
+        hasAvailableMoney={metrics.hasLiquidityRegistered}
+        hasDebts={metrics.hasDebtsRegistered}
+        hasNetWorth={metrics.hasFinancialData}
         syncing={syncing}
         dbConnected={dbConnected}
         isSandbox={isSandbox}
@@ -1400,14 +1854,35 @@ export default function LifeRpgDashboard() {
         onOpenAddDebt={() => setQuickModal({ mode: 'debt', targetDebt: null })}
       />
 
-      {/* Aviso de Preview aislada (cero escrituras en producción) */}
+      {/* Aviso de Preview aislada (partida vacía de prueba, cero escrituras en producción) */}
       {isSandbox && (
         <div className="border-b border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-center font-mono-num text-[11px] leading-snug text-amber-200 sm:px-4">
-          <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
+          <span className="inline-flex flex-wrap items-center justify-center gap-2">
             <FlaskConical className="h-3.5 w-3.5 shrink-0 text-amber-300" />
             <span>
-              Entorno de Preview aislado con datos sintéticos · Ninguna acción modifica tu base de producción.
+              Entorno de Preview aislado · Partida vacía de prueba · Ninguna acción modifica tu base
+              de producción.
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined') {
+                  try {
+                    window.localStorage.removeItem(SANDBOX_STORAGE_KEY)
+                  } catch {
+                    // noop
+                  }
+                }
+                sandboxDirtyRef.current = false
+                setData(createEmptyDashboardSnapshot())
+                setHealthSessionDelta(0)
+                setEnergyPct(null)
+                setPreviewStateOverride(null)
+              }}
+              className="cursor-pointer rounded border border-amber-300/35 bg-amber-300/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200 transition hover:border-amber-300/70 hover:bg-amber-300/20"
+            >
+              Reiniciar vacía
+            </button>
           </span>
         </div>
       )}
@@ -1503,14 +1978,32 @@ export default function LifeRpgDashboard() {
           eventFeedback={eventFeedback}
         />
 
-        {/* 3. INGRESOS Y GASTOS (FLUJO DE DINERO DEL MES) */}
+        {/* 3. INGRESOS FRECUENTES, PROYECTOS, GASTOS VARIABLES Y GASTOS FIJOS */}
         <CashFlowDeck
           totalIncome={metrics.monthlyIncome}
           totalExpenses={metrics.monthlyExpenses}
-          onTriggerIncomePreset={handleTriggerIncomePreset}
-          onTriggerExpensePreset={handleTriggerExpensePreset}
-          onOpenCustomIncome={() => setQuickModal({ mode: 'income', targetDebt: null })}
-          onOpenCustomExpense={() => setQuickModal({ mode: 'expense', targetDebt: null })}
+          hasIncomeRegistered={metrics.hasIncomeRegistered}
+          hasExpenseRegistered={metrics.hasExpenseRegistered}
+          incomeSources={data.incomeSources}
+          projects={data.projects}
+          expenseTemplates={data.expenseTemplates}
+          transactions={data.transactions}
+          onSaveIncomeSource={handleSaveIncomeSource}
+          onDeleteIncomeSource={handleDeleteIncomeSource}
+          onRecordIncomeFromSource={handleRecordIncomeFromSource}
+          onSaveProject={handleSaveProject}
+          onToggleArchiveProject={handleToggleArchiveProject}
+          onDeleteProject={handleDeleteProject}
+          onRecordIncomeForProject={handleRecordIncomeForProject}
+          onSaveExpenseTemplate={handleSaveExpenseTemplate}
+          onDeleteExpenseTemplate={handleDeleteExpenseTemplate}
+          onRecordExpenseFromTemplate={handleRecordExpenseFromTemplate}
+          onOpenCustomIncome={() =>
+            setQuickModal({ mode: 'income', targetDebt: null, prefill: null })
+          }
+          onOpenCustomExpense={() =>
+            setQuickModal({ mode: 'expense', targetDebt: null, prefill: null })
+          }
         />
 
         {/* 4 & 5. DEUDAS Y ACTIVOS */}
@@ -1527,8 +2020,16 @@ export default function LifeRpgDashboard() {
                     <h2 className="font-display text-lg font-bold tracking-tight text-white sm:text-xl">
                       Deudas
                     </h2>
-                    <span className="font-mono-num rounded-md border border-[#ff2e55]/35 bg-[#ff2e55]/10 px-2 py-0.5 text-[11px] font-bold text-[#ff5c7c]">
-                      {activeDebts.length} {activeDebts.length === 1 ? 'activa' : 'activas'}
+                    <span
+                      className={`font-mono-num rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                        orderedDebts.length > 0
+                          ? 'border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff5c7c]'
+                          : 'border-white/10 bg-white/[0.04] text-slate-400'
+                      }`}
+                    >
+                      {orderedDebts.length === 0
+                        ? 'Sin registrar'
+                        : `${activeDebts.length} ${activeDebts.length === 1 ? 'activa' : 'activas'}`}
                     </span>
                   </div>
                   <p className="font-mono-num text-[11px] text-slate-400">
@@ -1546,9 +2047,21 @@ export default function LifeRpgDashboard() {
             </div>
 
             {orderedDebts.length === 0 ? (
-              <div className="neu-panel rounded-2xl p-6 text-center text-sm text-slate-400">
-                No tenés deudas registradas. Podés sumar una desde el botón{' '}
-                <strong className="text-slate-200">&quot;Nueva deuda&quot;</strong> en la barra superior.
+              <div className="neu-panel rounded-2xl p-6 text-center">
+                <p className="font-display text-sm font-semibold text-slate-200">
+                  Sin deudas registradas
+                </p>
+                <p className="mt-1 font-mono-num text-xs text-slate-400">
+                  Deudas personales, tarjetas de crédito y préstamos comienzan vacíos. Sumalos en el
+                  orden que prefieras.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setQuickModal({ mode: 'debt', targetDebt: null })}
+                  className="font-mono-num mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#ff2e55]/40 bg-[#ff2e55]/12 px-4 py-2 text-xs font-semibold text-[#ff6b85] transition hover:border-[#ff2e55] hover:bg-[#ff2e55]/20 hover:text-white"
+                >
+                  + Registrar deuda
+                </button>
               </div>
             ) : (
               <div className="space-y-3.5">
@@ -1593,7 +2106,10 @@ export default function LifeRpgDashboard() {
         <PhysicalStatusPanel
           physical={data.physical}
           energyPct={energyPct}
-          onTriggerHabit={handleTriggerHabit}
+          customHabits={data.customHabits}
+          onSaveCustomHabit={handleSaveCustomHabit}
+          onDeleteCustomHabit={handleDeleteCustomHabit}
+          onTriggerCustomHabit={handleTriggerCustomHabit}
           onResetWeek={handleResetWeek}
           onUpdateWeight={handleUpdateWeight}
         />
@@ -1601,17 +2117,17 @@ export default function LifeRpgDashboard() {
 
       <InitialSetupModal
         open={initialSetupOpen}
-        initialBankUsd={bankBalanceUsd}
-        initialCashUsd={cashBalanceUsd}
-        initialRate={usdArsRate}
+        initialBankUsd={rawBankUsd}
+        initialCashUsd={rawCashUsd}
+        initialRate={rawUsdArsRate}
         onClose={() => setInitialSetupOpen(false)}
         onSave={handleSaveInitialBalances}
       />
 
       <PayDebtModal
         debt={selectedDebt}
-        bankBalanceUsd={bankBalanceUsd}
-        cashBalanceUsd={cashBalanceUsd}
+        bankBalanceUsd={rawBankUsd}
+        cashBalanceUsd={rawCashUsd}
         onClose={() => setSelectedDebt(null)}
         onConfirm={handleConfirmDebtPayment}
       />
@@ -1619,9 +2135,10 @@ export default function LifeRpgDashboard() {
       <QuickEventModal
         mode={quickModal.mode}
         targetDebt={quickModal.targetDebt}
+        prefill={quickModal.prefill}
         activeDebts={activeDebts}
-        usdArsRate={usdArsRate}
-        onClose={() => setQuickModal({ mode: null, targetDebt: null })}
+        usdArsRate={rawUsdArsRate}
+        onClose={() => setQuickModal({ mode: null, targetDebt: null, prefill: null })}
         onSubmit={handleQuickSubmit}
       />
     </div>

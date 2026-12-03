@@ -15,10 +15,10 @@ export interface ProfileRow {
   username: string
   current_level: number
   current_xp: number
-  net_worth: number
-  bank_balance_usd?: number
-  cash_balance_usd?: number
-  usd_ars_rate?: number
+  net_worth: number | null
+  bank_balance_usd?: number | null
+  cash_balance_usd?: number | null
+  usd_ars_rate?: number | null
 }
 
 export interface DebtRow {
@@ -46,9 +46,9 @@ export interface AssetRow {
 export interface PhysicalStatsRow {
   id: string
   user_id: string
-  weight_kg: number
-  target_weight_kg: number
-  sportclub_sessions_week: number
+  weight_kg: number | null
+  target_weight_kg: number | null
+  sportclub_sessions_week: number | null
 }
 
 export type TransactionType =
@@ -70,6 +70,50 @@ export type TransactionType =
   | 'weight_update'
   | 'system'
 
+export type RecurrenceFrequency = 'mensual' | 'quincenal' | 'semanal' | 'bimestral' | 'anual' | 'eventual'
+
+export interface IncomeSourceRow {
+  id: string
+  user_id: string
+  name: string
+  amount: number
+  currency: CurrencyCode
+  frequency: RecurrenceFrequency
+  notes?: string | null
+  created_at?: string
+}
+
+export interface UserProjectRow {
+  id: string
+  user_id: string
+  name: string
+  description?: string | null
+  status: 'active' | 'archived'
+  created_at?: string
+}
+
+export interface ExpenseTemplateRow {
+  id: string
+  user_id: string
+  kind: 'variable' | 'fixed'
+  name: string
+  amount: number
+  currency: CurrencyCode
+  frequency?: RecurrenceFrequency | null
+  due_day?: number | null
+  category?: string | null
+  created_at?: string
+}
+
+export interface CustomHabitRow {
+  id: string
+  user_id: string
+  name: string
+  counts_as_workout: boolean
+  xp_reward: number
+  created_at?: string
+}
+
 export interface TransactionRow {
   id: string
   user_id: string
@@ -80,6 +124,7 @@ export interface TransactionRow {
   currency?: CurrencyCode
   original_amount?: number
   payment_source?: string
+  project_id?: string | null
 }
 
 export interface FinancialSnapshotRow {
@@ -110,4 +155,8 @@ export interface DashboardSnapshot {
   monthlyTransactions: TransactionRow[]
   snapshots: FinancialSnapshotRow[]
   progression: ProgressionPoint[]
+  incomeSources: IncomeSourceRow[]
+  projects: UserProjectRow[]
+  expenseTemplates: ExpenseTemplateRow[]
+  customHabits: CustomHabitRow[]
 }
