@@ -8,6 +8,7 @@ import {
   applyExpenseAccounting,
   applyLiquidityDelta,
   buildRealProgression,
+  calculateProjectIncomeUsd,
   computeFinancialHealthScore,
   computeLifeMetrics,
   convertToUsd,
@@ -38,6 +39,10 @@ test('Inicio de partida vacío: CHICHA en Nivel 1, 0 XP, neutral, salud pendient
   assert.equal(empty.monthlyTransactions.length, 0)
   assert.equal(empty.snapshots.length, 0)
   assert.equal(empty.progression.length, 0)
+  assert.equal(empty.incomeSources.length, 0)
+  assert.equal(empty.projects.length, 0)
+  assert.equal(empty.expenseTemplates.length, 0)
+  assert.equal(empty.customHabits.length, 0)
 
   const m = computeLifeMetrics(empty.assets, empty.debts, empty.monthlyTransactions, {
     bankBalanceUsd: empty.profile.bank_balance_usd,
@@ -234,4 +239,102 @@ test('Propuesta 003 y arquitectura clean-start respetan seguridad y ausencia de 
   assert.equal(sql003Code.includes('SECURITY DEFINER'), false)
   assert.ok(sql003Code.includes('current_xp = 0'))
   assert.ok(sql003Code.includes('weight_kg = NULL'))
+
+  const sql004 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/proposals/004_user_catalogs_clean_start.sql'),
+    'utf8',
+  )
+  assert.ok(sql004.includes('CREATE TABLE IF NOT EXISTS public.income_sources'))
+  assert.ok(sql004.includes('CREATE TABLE IF NOT EXISTS public.user_projects'))
+  assert.ok(sql004.includes('CREATE TABLE IF NOT EXISTS public.expense_templates'))
+  assert.ok(sql004.includes('CREATE TABLE IF NOT EXISTS public.custom_habits'))
+  assert.ok(sql004.includes('ENABLE ROW LEVEL SECURITY'))
+  assert.equal(sql004.includes('SECURITY DEFINER'), false)
+})
+
+test('Regresión anti-datos predefinidos: prohibido incluir ingresos, proyectos, gastos o hábitos hardcodeados en runtime', () => {
+  const bannedStrings = [
+    'INCOME_PRESETS',
+    'EXPENSE_PRESETS',
+    'HABIT_PRESETS',
+    'createSyntheticSandboxSnapshot',
+    "St. Brendan's",
+    'San Brendan',
+    'MSL Factory',
+    'Taykay',
+    'Zéilo',
+    'Zeilo',
+    'Calori',
+    'Burger Couple',
+    'Sushi Crunch',
+    'Mi Gusto',
+    'Fernet',
+    'Rappi',
+    'SportClub',
+    'Alto Nono',
+    'Champagnat',
+    'MacBook Pro M5',
+    'Epson EcoTank',
+    'PC Windows Workstation',
+    '82.4',
+  ]
+
+  const runtimeDirs = ['app', 'components', 'lib', 'types', 'utils']
+  const runtimeFiles: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) runtimeFiles.push(full)
+    }
+  }
+
+  for (const d of runtimeDirs) walk(path.resolve(process.cwd(), d))
+  assert.ok(runtimeFiles.length >= 15)
+
+  for (const file of runtimeFiles) {
+    const content = fs.readFileSync(file, 'utf8')
+    for (const banned of bannedStrings) {
+      assert.equal(
+        content.includes(banned),
+        false,
+        `Dato o preset predefinido prohibido "${banned}" encontrado en ${path.relative(process.cwd(), file)}`,
+      )
+    }
+  }
+
+  // Cálculo real de ingresos por proyecto: 0 sin cobros confirmados, suma exacta con cobros vinculados
+  assert.equal(calculateProjectIncomeUsd('proj-1', []), 0)
+  assert.equal(
+    calculateProjectIncomeUsd('proj-1', [
+      {
+        id: 't1',
+        user_id: 'u1',
+        type: 'income_variable',
+        amount: 450,
+        description: 'Cobro proyecto',
+        created_at: '2026-12-02T10:00:00Z',
+        project_id: 'proj-1',
+      },
+      {
+        id: 't2',
+        user_id: 'u1',
+        type: 'income_variable',
+        amount: 200,
+        description: 'Cobro otro proyecto',
+        created_at: '2026-12-02T11:00:00Z',
+        project_id: 'proj-2',
+      },
+      {
+        id: 't3',
+        user_id: 'u1',
+        type: 'ant_expense',
+        amount: 100,
+        description: 'Gasto no debe sumar a proyecto',
+        created_at: '2026-12-02T12:00:00Z',
+        project_id: 'proj-1',
+      },
+    ]),
+    450,
+  )
 })

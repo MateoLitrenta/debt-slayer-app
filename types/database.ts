@@ -70,6 +70,50 @@ export type TransactionType =
   | 'weight_update'
   | 'system'
 
+export type RecurrenceFrequency = 'mensual' | 'quincenal' | 'semanal' | 'bimestral' | 'anual' | 'eventual'
+
+export interface IncomeSourceRow {
+  id: string
+  user_id: string
+  name: string
+  amount: number
+  currency: CurrencyCode
+  frequency: RecurrenceFrequency
+  notes?: string | null
+  created_at?: string
+}
+
+export interface UserProjectRow {
+  id: string
+  user_id: string
+  name: string
+  description?: string | null
+  status: 'active' | 'archived'
+  created_at?: string
+}
+
+export interface ExpenseTemplateRow {
+  id: string
+  user_id: string
+  kind: 'variable' | 'fixed'
+  name: string
+  amount: number
+  currency: CurrencyCode
+  frequency?: RecurrenceFrequency | null
+  due_day?: number | null
+  category?: string | null
+  created_at?: string
+}
+
+export interface CustomHabitRow {
+  id: string
+  user_id: string
+  name: string
+  counts_as_workout: boolean
+  xp_reward: number
+  created_at?: string
+}
+
 export interface TransactionRow {
   id: string
   user_id: string
@@ -80,6 +124,7 @@ export interface TransactionRow {
   currency?: CurrencyCode
   original_amount?: number
   payment_source?: string
+  project_id?: string | null
 }
 
 export interface FinancialSnapshotRow {
@@ -110,4 +155,8 @@ export interface DashboardSnapshot {
   monthlyTransactions: TransactionRow[]
   snapshots: FinancialSnapshotRow[]
   progression: ProgressionPoint[]
+  incomeSources: IncomeSourceRow[]
+  projects: UserProjectRow[]
+  expenseTemplates: ExpenseTemplateRow[]
+  customHabits: CustomHabitRow[]
 }

@@ -2,14 +2,19 @@ import { getSupabaseClient, isIsolatedPreviewMode } from '@/utils/supabase/clien
 import type {
   AssetRow,
   CurrencyCode,
+  CustomHabitRow,
   DashboardSnapshot,
   DebtCategory,
   DebtRow,
+  ExpenseTemplateRow,
   FinancialSnapshotRow,
+  IncomeSourceRow,
   PhysicalStatsRow,
   ProfileRow,
+  RecurrenceFrequency,
   TransactionRow,
   TransactionType,
+  UserProjectRow,
 } from '@/types/database'
 import {
   buildRealProgression,
@@ -37,38 +42,69 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
   const currentYearMonth = getBuenosAiresYearMonth(new Date())
   const monthStartIso = `${currentYearMonth}-01T00:00:00-03:00`
 
-  const [profileRes, debtsRes, assetsRes, physRes, recentTxRes, monthTxRes, snapshotsRes] =
-    await Promise.all([
-      client.from('profiles').select('*').eq('id', userId).maybeSingle(),
-      client
-        .from('debts')
-        .select('*')
-        .eq('user_id', userId)
-        .order('total_amount', { ascending: false }),
-      client
-        .from('assets')
-        .select('*')
-        .eq('user_id', userId)
-        .order('value_amount', { ascending: false }),
-      client.from('physical_stats').select('*').eq('user_id', userId).maybeSingle(),
-      client
-        .from('transactions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(80),
-      client
-        .from('transactions')
-        .select('*')
-        .eq('user_id', userId)
-        .gte('created_at', monthStartIso)
-        .order('created_at', { ascending: false }),
-      client
-        .from('financial_snapshots')
-        .select('*')
-        .eq('user_id', userId)
-        .order('snapshot_date', { ascending: true }),
-    ])
+  const [
+    profileRes,
+    debtsRes,
+    assetsRes,
+    physRes,
+    recentTxRes,
+    monthTxRes,
+    snapshotsRes,
+    incomeSourcesRes,
+    projectsRes,
+    expenseTemplatesRes,
+    customHabitsRes,
+  ] = await Promise.all([
+    client.from('profiles').select('*').eq('id', userId).maybeSingle(),
+    client
+      .from('debts')
+      .select('*')
+      .eq('user_id', userId)
+      .order('total_amount', { ascending: false }),
+    client
+      .from('assets')
+      .select('*')
+      .eq('user_id', userId)
+      .order('value_amount', { ascending: false }),
+    client.from('physical_stats').select('*').eq('user_id', userId).maybeSingle(),
+    client
+      .from('transactions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(80),
+    client
+      .from('transactions')
+      .select('*')
+      .eq('user_id', userId)
+      .gte('created_at', monthStartIso)
+      .order('created_at', { ascending: false }),
+    client
+      .from('financial_snapshots')
+      .select('*')
+      .eq('user_id', userId)
+      .order('snapshot_date', { ascending: true }),
+    client
+      .from('income_sources')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+    client
+      .from('user_projects')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+    client
+      .from('expense_templates')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+    client
+      .from('custom_habits')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+  ])
 
   let profile = profileRes.data as ProfileRow | null
   if (!profile) {
@@ -138,8 +174,18 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
   const assets = (assetsRes.data ?? []) as AssetRow[]
   const transactions = (recentTxRes.data ?? []) as TransactionRow[]
   const monthlyTransactions = (monthTxRes.data ?? transactions) as TransactionRow[]
-  // Tolerante si la tabla financial_snapshots aún no se aplicó mediante migración 002
+  // Tolerante si las tablas de 002/004 aún no fueron aplicadas en la base remota
   const snapshots = snapshotsRes.error ? [] : ((snapshotsRes.data ?? []) as FinancialSnapshotRow[])
+  const incomeSources = incomeSourcesRes.error
+    ? []
+    : ((incomeSourcesRes.data ?? []) as IncomeSourceRow[])
+  const projects = projectsRes.error ? [] : ((projectsRes.data ?? []) as UserProjectRow[])
+  const expenseTemplates = expenseTemplatesRes.error
+    ? []
+    : ((expenseTemplatesRes.data ?? []) as ExpenseTemplateRow[])
+  const customHabits = customHabitsRes.error
+    ? []
+    : ((customHabitsRes.data ?? []) as CustomHabitRow[])
 
   const metrics = computeLifeMetrics(assets, debts, monthlyTransactions, {
     bankBalanceUsd: normalizedProfile.bank_balance_usd,
@@ -167,6 +213,10 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       },
       metrics.hasFinancialData,
     ),
+    incomeSources,
+    projects,
+    expenseTemplates,
+    customHabits,
   }
 }
 
@@ -470,6 +520,7 @@ export async function persistIncomeAtomic(
     description: string
     currency: CurrencyCode
     originalAmount: number
+    projectId?: string | null
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
@@ -494,7 +545,13 @@ export async function persistIncomeAtomic(
   })
 
   if (!error) {
-    const res = data as { duplicate?: boolean } | null
+    const res = data as { duplicate?: boolean; transaction_id?: string } | null
+    if (!res?.duplicate && res?.transaction_id && payload.projectId) {
+      await client
+        .from('transactions')
+        .update({ project_id: payload.projectId })
+        .eq('id', res.transaction_id)
+    }
     return { atomic: true, duplicate: Boolean(res?.duplicate) }
   }
   if (!isMissingRpcError(error)) throw error
@@ -855,4 +912,152 @@ export async function updatePhysicalStatsRow(
     .single()
   if (error) throw error
   return (data as { id?: string } | null)?.id ?? null
+}
+
+// =============================================================================
+// CATÁLOGOS 100% PERSONALIZADOS DEL USUARIO (Propuesta 004)
+// =============================================================================
+
+export async function insertIncomeSourceRow(
+  userId: string,
+  payload: {
+    name: string
+    amount: number
+    currency: CurrencyCode
+    frequency: RecurrenceFrequency
+    notes?: string | null
+  },
+): Promise<IncomeSourceRow | null> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return null
+  const { data, error } = await client
+    .from('income_sources')
+    .insert({ user_id: userId, ...payload })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data as IncomeSourceRow
+}
+
+export async function updateIncomeSourceRow(
+  id: string,
+  patch: Partial<Pick<IncomeSourceRow, 'name' | 'amount' | 'currency' | 'frequency' | 'notes'>>,
+) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('income_sources').update(patch).eq('id', id)
+  if (error) throw error
+}
+
+export async function deleteIncomeSourceRow(id: string) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('income_sources').delete().eq('id', id)
+  if (error) throw error
+}
+
+export async function insertUserProjectRow(
+  userId: string,
+  payload: { name: string; description?: string | null },
+): Promise<UserProjectRow | null> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return null
+  const { data, error } = await client
+    .from('user_projects')
+    .insert({ user_id: userId, name: payload.name, description: payload.description ?? null, status: 'active' })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data as UserProjectRow
+}
+
+export async function updateUserProjectRow(
+  id: string,
+  patch: Partial<Pick<UserProjectRow, 'name' | 'description' | 'status'>>,
+) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('user_projects').update(patch).eq('id', id)
+  if (error) throw error
+}
+
+export async function deleteUserProjectRow(id: string) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('user_projects').delete().eq('id', id)
+  if (error) throw error
+}
+
+export async function insertExpenseTemplateRow(
+  userId: string,
+  payload: {
+    kind: 'variable' | 'fixed'
+    name: string
+    amount: number
+    currency: CurrencyCode
+    frequency?: RecurrenceFrequency | null
+    due_day?: number | null
+    category?: string | null
+  },
+): Promise<ExpenseTemplateRow | null> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return null
+  const { data, error } = await client
+    .from('expense_templates')
+    .insert({ user_id: userId, ...payload })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data as ExpenseTemplateRow
+}
+
+export async function updateExpenseTemplateRow(
+  id: string,
+  patch: Partial<
+    Pick<ExpenseTemplateRow, 'name' | 'amount' | 'currency' | 'frequency' | 'due_day' | 'category'>
+  >,
+) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('expense_templates').update(patch).eq('id', id)
+  if (error) throw error
+}
+
+export async function deleteExpenseTemplateRow(id: string) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('expense_templates').delete().eq('id', id)
+  if (error) throw error
+}
+
+export async function insertCustomHabitRow(
+  userId: string,
+  payload: { name: string; counts_as_workout: boolean; xp_reward: number },
+): Promise<CustomHabitRow | null> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return null
+  const { data, error } = await client
+    .from('custom_habits')
+    .insert({ user_id: userId, ...payload })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data as CustomHabitRow
+}
+
+export async function updateCustomHabitRow(
+  id: string,
+  patch: Partial<Pick<CustomHabitRow, 'name' | 'counts_as_workout' | 'xp_reward'>>,
+) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('custom_habits').update(patch).eq('id', id)
+  if (error) throw error
+}
+
+export async function deleteCustomHabitRow(id: string) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('custom_habits').delete().eq('id', id)
+  if (error) throw error
 }

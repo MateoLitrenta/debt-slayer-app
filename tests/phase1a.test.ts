@@ -6,13 +6,13 @@ import { CHICHA_ALL_STATES, CHICHA_STATE_META } from '../components/chicha/types
 import {
   applyXpProgression,
   computeLifeMetrics,
-  createSyntheticSandboxSnapshot,
   deriveChichaState,
   getXpToNextLevel,
 } from '../lib/rpgLogic.ts'
+import { createTestFinancialSnapshot } from './fixtures.ts'
 
 test('computeLifeMetrics calcula el patrimonio neto real sin doble conteo (liquidez + activos - deudas)', () => {
-  const snapshot = createSyntheticSandboxSnapshot()
+  const snapshot = createTestFinancialSnapshot()
   const m = computeLifeMetrics(
     snapshot.assets,
     snapshot.debts,

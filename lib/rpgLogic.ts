@@ -12,6 +12,7 @@ import type {
   LiquidityAccount,
   ProfileRow,
   ProgressionPoint,
+  RecurrenceFrequency,
   TransactionRow,
 } from '@/types/database'
 
@@ -20,158 +21,34 @@ export const WEEKLY_WORKOUT_GOAL = 4
 export const EXPANSION_NET_WORTH_USD = 5000
 export const DEFAULT_USD_ARS_RATE = 1200
 
-export interface IncomePreset {
-  id: string
-  category: 'fixed' | 'variable'
-  label: string
-  subtitle: string
-  defaultAmountUsd: number
-  xpReward: number
+export function formatFrequencyLabel(frequency?: RecurrenceFrequency | null): string {
+  switch (frequency) {
+    case 'mensual':
+      return 'Mensual'
+    case 'quincenal':
+      return 'Quincenal'
+    case 'semanal':
+      return 'Semanal'
+    case 'bimestral':
+      return 'Bimestral'
+    case 'anual':
+      return 'Anual'
+    case 'eventual':
+      return 'Eventual'
+    default:
+      return 'Sin frecuencia'
+  }
 }
 
-export const INCOME_PRESETS: IncomePreset[] = [
-  {
-    id: 'inc-stbrendans',
-    category: 'fixed',
-    label: "St. Brendan's College",
-    subtitle: 'Sueldo mensual fijo',
-    defaultAmountUsd: 1800,
-    xpReward: 120,
-  },
-  {
-    id: 'inc-msl',
-    category: 'variable',
-    label: 'MSL Factory',
-    subtitle: 'Proyectos web y automatizaciones',
-    defaultAmountUsd: 650,
-    xpReward: 100,
-  },
-  {
-    id: 'inc-taykay',
-    category: 'variable',
-    label: 'Taykay',
-    subtitle: 'Suscripciones recurrentes',
-    defaultAmountUsd: 300,
-    xpReward: 85,
-  },
-  {
-    id: 'inc-zeilo',
-    category: 'variable',
-    label: 'Zéilo',
-    subtitle: 'Ingresos de emprendimiento',
-    defaultAmountUsd: 250,
-    xpReward: 75,
-  },
-]
-
-export interface ExpensePreset {
-  id: string
-  label: string
-  detail: string
-  amountUsd: number
-  healthImpact: number
+export function calculateProjectIncomeUsd(
+  projectId: string,
+  transactions: TransactionRow[],
+): number {
+  const total = transactions
+    .filter((tx) => tx.project_id === projectId && isIncomeTx(tx.type))
+    .reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0)
+  return Math.round(total * 100) / 100
 }
-
-export const EXPENSE_PRESETS: ExpensePreset[] = [
-  {
-    id: 'exp-burger-couple',
-    label: 'Delivery: Burger Couple',
-    detail: 'Hamburguesas dobles',
-    amountUsd: 24,
-    healthImpact: 8,
-  },
-  {
-    id: 'exp-sushi-crunch',
-    label: 'Delivery: Sushi Crunch',
-    detail: 'Combo 30 piezas',
-    amountUsd: 32,
-    healthImpact: 10,
-  },
-  {
-    id: 'exp-mi-gusto',
-    label: 'Delivery: Mi Gusto',
-    detail: 'Empanadas',
-    amountUsd: 18,
-    healthImpact: 6,
-  },
-  {
-    id: 'exp-rappi-fernet',
-    label: 'Antojo nocturno: Fernet con Coca-Cola vía Rappi',
-    detail: 'Gasto nocturno Rappi',
-    amountUsd: 16,
-    healthImpact: 9,
-  },
-]
-
-export interface HabitPreset {
-  id: string
-  label: string
-  shortLabel: string
-  detail: string
-  xpReward: number
-  energyBoost: number
-  healthBoost: number
-  countsAsSportClub: boolean
-  icon: 'dumbbell' | 'football' | 'padel' | 'running' | 'cooking'
-}
-
-export const HABIT_PRESETS: HabitPreset[] = [
-  {
-    id: 'habit-sportclub',
-    label: 'Sesión de musculación en SportClub',
-    shortLabel: 'SportClub Musculación',
-    detail: '+1 sesión semanal',
-    xpReward: 60,
-    energyBoost: 10,
-    healthBoost: 5,
-    countsAsSportClub: true,
-    icon: 'dumbbell',
-  },
-  {
-    id: 'habit-altonono',
-    label: 'Partido de fútbol en Alto Nono (Pilar)',
-    shortLabel: 'Fútbol Alto Nono (Pilar)',
-    detail: 'Cardio en equipo',
-    xpReward: 75,
-    energyBoost: 12,
-    healthBoost: 6,
-    countsAsSportClub: false,
-    icon: 'football',
-  },
-  {
-    id: 'habit-champagnat',
-    label: 'Pádel / Tenis en Club Champagnat',
-    shortLabel: 'Pádel / Tenis Champagnat',
-    detail: 'Agilidad y foco',
-    xpReward: 65,
-    energyBoost: 10,
-    healthBoost: 6,
-    countsAsSportClub: false,
-    icon: 'padel',
-  },
-  {
-    id: 'habit-running',
-    label: 'Running (5km - 10km)',
-    shortLabel: 'Running 5km - 10km',
-    detail: 'Resistencia',
-    xpReward: 70,
-    energyBoost: 12,
-    healthBoost: 6,
-    countsAsSportClub: false,
-    icon: 'running',
-  },
-  {
-    id: 'habit-home-cook',
-    label: 'Comida sana / Ahorro: Cocinar pasta o asado en casa',
-    shortLabel: 'Cocinar pasta / asado en casa',
-    detail: 'Ahorro y salud financiera',
-    xpReward: 50,
-    energyBoost: 8,
-    healthBoost: 10,
-    countsAsSportClub: false,
-    icon: 'cooking',
-  },
-]
 
 export interface LifePhaseMeta {
   id: 'survival' | 'rowing' | 'expansion'
@@ -755,7 +632,7 @@ export function buildRealProgression(
 
 /**
  * Estado limpio de partida nueva desde cero (cero datos ficticios, campos sin registrar en `null`).
- * Se utiliza como base en Preview aislada y como estado inicial de carga en producción.
+ * Se utiliza como base tanto en Preview aislada como en producción.
  */
 export function createEmptyDashboardSnapshot(userId = DEMO_USER_ID): DashboardSnapshot {
   return {
@@ -782,187 +659,9 @@ export function createEmptyDashboardSnapshot(userId = DEMO_USER_ID): DashboardSn
     monthlyTransactions: [],
     snapshots: [],
     progression: [],
-  }
-}
-
-/**
- * Datos sintéticos aislados para desarrollo y despliegues Preview (nunca se escriben en producción).
- * Usa timestamps deterministas del mes actual para validar flujo mensual y evitar mismatch SSR/CSR.
- */
-export function createSyntheticSandboxSnapshot(): DashboardSnapshot {
-  const assets: AssetRow[] = [
-    {
-      id: 'syn-macbook',
-      user_id: DEMO_USER_ID,
-      name: 'MacBook Pro M5 Pro',
-      value_amount: 3200,
-      asset_category: 'Tecnología',
-      currency: 'USD',
-      original_amount: 3200,
-    },
-    {
-      id: 'syn-pc',
-      user_id: DEMO_USER_ID,
-      name: 'PC Windows',
-      value_amount: 1650,
-      asset_category: 'Tecnología',
-      currency: 'USD',
-      original_amount: 1650,
-    },
-    {
-      id: 'syn-epson',
-      user_id: DEMO_USER_ID,
-      name: 'Epson EcoTank',
-      value_amount: 320,
-      asset_category: 'Hardware',
-      currency: 'ARS',
-      original_amount: 384000,
-    },
-    {
-      id: 'syn-phone',
-      user_id: DEMO_USER_ID,
-      name: 'Smartphone Flagship',
-      value_amount: 850,
-      asset_category: 'Hardware',
-      currency: 'USD',
-      original_amount: 850,
-    },
-  ]
-
-  const debts: DebtRow[] = [
-    {
-      id: 'syn-visa',
-      user_id: DEMO_USER_ID,
-      name: 'Tarjeta de Crédito Visa',
-      total_amount: 3200,
-      paid_amount: 1100,
-      is_active: true,
-      debt_category: 'card',
-      currency: 'USD',
-      original_amount: 3200,
-    },
-    {
-      id: 'syn-loan',
-      user_id: DEMO_USER_ID,
-      name: 'Préstamo Personal Banco',
-      total_amount: 5300,
-      paid_amount: 800,
-      is_active: true,
-      debt_category: 'loan',
-      currency: 'USD',
-      original_amount: 5300,
-    },
-  ]
-
-  const bankBalanceUsd = 196
-  const cashBalanceUsd = 80
-
-  const transactions: TransactionRow[] = [
-    {
-      id: 'syn-tx-1',
-      user_id: DEMO_USER_ID,
-      type: 'workout_checkin',
-      amount: 60,
-      description: '+60 Experiencia · Sesión de musculación en SportClub (3/4)',
-      created_at: '2026-12-01T21:40:00.000-03:00',
-    },
-    {
-      id: 'syn-tx-2',
-      user_id: DEMO_USER_ID,
-      type: 'debt_attack',
-      amount: 350,
-      description:
-        'Importe pagado US$ 350 en Tarjeta de Crédito Visa desde Banco (+210 Experiencia)',
-      created_at: '2026-12-01T20:15:00.000-03:00',
-      payment_source: 'bank',
-    },
-    {
-      id: 'syn-tx-3',
-      user_id: DEMO_USER_ID,
-      type: 'ant_expense',
-      amount: 24,
-      description: '-US$ 24 Gasto (Banco) · Delivery: Burger Couple (Hamburguesas dobles)',
-      created_at: '2026-12-01T19:05:00.000-03:00',
-      payment_source: 'bank',
-    },
-    {
-      id: 'syn-tx-4',
-      user_id: DEMO_USER_ID,
-      type: 'income_variable',
-      amount: 300,
-      description: '+US$ 300 Ingreso (Banco) · Taykay (Suscripciones recurrentes) +85 Experiencia',
-      created_at: '2026-12-01T16:30:00.000-03:00',
-      payment_source: 'bank',
-    },
-    {
-      id: 'syn-tx-5',
-      user_id: DEMO_USER_ID,
-      type: 'initial_balance',
-      amount: 350,
-      description: 'Saldo inicial cargado: Banco US$ 270 · Efectivo US$ 80 (no cuenta como ingreso)',
-      created_at: '2026-12-01T15:00:00.000-03:00',
-    },
-  ]
-
-  const metrics = computeLifeMetrics(
-    assets,
-    debts,
-    transactions,
-    { bankBalanceUsd, cashBalanceUsd },
-    '2026-12-01T21:40:00.000-03:00',
-  )
-
-  const snapshots: FinancialSnapshotRow[] = [
-    {
-      id: 'syn-snap-1',
-      user_id: DEMO_USER_ID,
-      snapshot_date: '2026-12-01',
-      liquidity_usd: 350,
-      assets_usd: 6020,
-      debts_usd: 6950,
-      net_worth_usd: -580,
-      created_at: '2026-12-01T15:00:00.000-03:00',
-    },
-    {
-      id: 'syn-snap-2',
-      user_id: DEMO_USER_ID,
-      snapshot_date: '2026-12-02',
-      liquidity_usd: metrics.totalLiquidity,
-      assets_usd: metrics.totalAssets,
-      debts_usd: metrics.totalDebt,
-      net_worth_usd: metrics.netWorth,
-      created_at: '2026-12-02T00:10:00.000-03:00',
-    },
-  ]
-
-  return {
-    profile: {
-      id: DEMO_USER_ID,
-      username: 'CHICHA',
-      current_level: 1,
-      current_xp: 250,
-      net_worth: metrics.netWorth,
-      bank_balance_usd: bankBalanceUsd,
-      cash_balance_usd: cashBalanceUsd,
-      usd_ars_rate: DEFAULT_USD_ARS_RATE,
-    },
-    assets,
-    debts,
-    physical: {
-      id: 'syn-phys',
-      user_id: DEMO_USER_ID,
-      weight_kg: 82.4,
-      target_weight_kg: 76.0,
-      sportclub_sessions_week: 3,
-    },
-    transactions,
-    monthlyTransactions: transactions,
-    snapshots,
-    progression: buildRealProgression(snapshots, {
-      liquidityUsd: metrics.totalLiquidity,
-      assetsUsd: metrics.totalAssets,
-      debtsUsd: metrics.totalDebt,
-      netWorthUsd: metrics.netWorth,
-    }),
+    incomeSources: [],
+    projects: [],
+    expenseTemplates: [],
+    customHabits: [],
   }
 }

@@ -15,9 +15,9 @@ import {
 import {
   DEMO_USER_ID,
   computeLifeMetrics,
-  createSyntheticSandboxSnapshot,
   deriveChichaState,
 } from '../lib/rpgLogic.ts'
+import { createTestFinancialSnapshot } from './fixtures.ts'
 import { isIsolatedPreviewMode } from '../utils/supabase/client.ts'
 
 test('AuthGuard: bloquea usuarios no autenticados, cuentas ajenas y UUID fijo legado', () => {
@@ -223,9 +223,9 @@ test('Avatar CHICHA: sprites por capas existentes, escenario independiente y red
   )
 })
 
-test('Auditoría financiera y rollback seguro: determinismo en sandbox y rollback sin políticas vulnerables', () => {
-  const s1 = createSyntheticSandboxSnapshot()
-  const s2 = createSyntheticSandboxSnapshot()
+test('Auditoría financiera y rollback seguro: determinismo en fixtures y rollback sin políticas vulnerables', () => {
+  const s1 = createTestFinancialSnapshot()
+  const s2 = createTestFinancialSnapshot()
 
   // Timestamps deterministas (cero mismatch SSR/CSR)
   assert.deepEqual(

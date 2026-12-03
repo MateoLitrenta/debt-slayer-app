@@ -2,13 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Package, PlusCircle, Receipt, ShieldAlert, TrendingUp, X } from 'lucide-react'
-import {
-  EXPENSE_PRESETS,
-  INCOME_PRESETS,
-  convertToUsd,
-  formatUsd,
-  hasRegisteredUsdArsRate,
-} from '@/lib/rpgLogic'
+import { convertToUsd, formatUsd, hasRegisteredUsdArsRate } from '@/lib/rpgLogic'
 import type {
   AssetFundingSource,
   CurrencyCode,
@@ -21,6 +15,15 @@ import type {
 export type QuickModalMode = 'income' | 'expense' | 'debt-increase' | 'debt' | 'asset' | null
 
 const ASSET_CATEGORIES = ['Tecnología', 'Hardware', 'Inversión', 'Ahorro', 'Propiedad']
+
+export interface QuickEventPrefill {
+  label?: string
+  amount?: number
+  currency?: CurrencyCode
+  projectId?: string
+  projectName?: string
+  txCategory?: 'fixed' | 'variable'
+}
 
 export interface QuickEventPayload {
   debtId?: string
@@ -35,11 +38,14 @@ export interface QuickEventPayload {
   assetFunding?: AssetFundingSource
   debtCategory?: DebtCategory
   isInitialDebt?: boolean
+  projectId?: string | null
+  txCategory?: 'fixed' | 'variable'
 }
 
 interface QuickEventModalProps {
   mode: QuickModalMode
   targetDebt: DebtRow | null
+  prefill?: QuickEventPrefill | null
   activeDebts: DebtRow[]
   usdArsRate: number | null
   onClose: () => void
@@ -49,6 +55,7 @@ interface QuickEventModalProps {
 export default function QuickEventModal({
   mode,
   targetDebt,
+  prefill = null,
   activeDebts,
   usdArsRate,
   onClose,
@@ -83,7 +90,7 @@ export default function QuickEventModal({
   const selectableCards = cardDebts.length > 0 ? cardDebts : activeDebts
 
   useEffect(() => {
-    setCurrency('USD')
+    setCurrency(prefill?.currency ?? 'USD')
     setCustomRateRaw('')
     setLiquidityAccount('bank')
     setExpenseSource('bank')
@@ -91,11 +98,11 @@ export default function QuickEventModal({
     setDebtCategory('card')
     setIsInitialDebt(true)
     setCardDebtId(selectableCards[0]?.id ?? '')
-    setAmount('')
-    setLabel('')
+    setAmount(prefill?.amount && prefill.amount > 0 ? String(Math.round(prefill.amount)) : '')
+    setLabel(prefill?.label ?? '')
     setCategory('Tecnología')
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, targetDebt])
+  }, [mode, targetDebt, prefill])
 
   useEffect(() => {
     if (!mode) return
@@ -126,7 +133,7 @@ export default function QuickEventModal({
       iconBox: 'border-[#00e5ff]/40 bg-[#00e5ff]/10 text-[#00e5ff]',
       amountLabel: `Importe del ingreso (${currency})`,
       textLabel: 'Origen del ingreso',
-      textPlaceholder: "Ej: St. Brendan's College, MSL Factory, Taykay, Zéilo...",
+      textPlaceholder: 'Ej: Sueldo, honorarios, cobro de cliente...',
       buttonText: 'Confirmar ingreso',
       buttonClass:
         'border border-[#00e5ff]/70 bg-[#00e5ff]/15 text-[#00e5ff] hover:bg-[#00e5ff]/25 shadow-[0_0_20px_rgba(0,229,255,0.22)]',
@@ -139,7 +146,7 @@ export default function QuickEventModal({
       iconBox: 'border-[#ff2e55]/40 bg-[#ff2e55]/15 text-[#ff4d6d]',
       amountLabel: `Importe del gasto (${currency})`,
       textLabel: 'Concepto del gasto',
-      textPlaceholder: 'Ej: Supermercado, Burger Couple, Rappi, servicios...',
+      textPlaceholder: 'Ej: Supermercado, transporte, servicios, comida...',
       buttonText: 'Confirmar gasto',
       buttonClass: 'btn-crimson-confirm',
     },
@@ -163,7 +170,7 @@ export default function QuickEventModal({
       iconBox: 'border-amber-400/40 bg-amber-400/10 text-amber-300',
       amountLabel: `Saldo total de la deuda (${currency})`,
       textLabel: 'Nombre de la deuda',
-      textPlaceholder: 'Ej: Tarjeta Visa, Tarjeta Mastercard, Préstamo personal...',
+      textPlaceholder: 'Ej: Tarjeta de crédito, préstamo, deuda personal...',
       buttonText: 'Agregar deuda',
       buttonClass: 'btn-crimson-confirm',
     },
@@ -175,7 +182,7 @@ export default function QuickEventModal({
       iconBox: 'border-[#00ff9d]/40 bg-[#00ff9d]/10 text-[#00ff9d]',
       amountLabel: `Valor estimado (${currency})`,
       textLabel: 'Nombre del activo',
-      textPlaceholder: 'Ej: MacBook Pro, PC Windows, CEDEARs, Fondo en ARS...',
+      textPlaceholder: 'Ej: Equipamiento, inversión, ahorro, vehículo...',
       buttonText: 'Guardar activo',
       buttonClass: 'btn-neon-primary',
     },
@@ -205,6 +212,8 @@ export default function QuickEventModal({
       assetFunding,
       debtCategory,
       isInitialDebt,
+      projectId: prefill?.projectId ?? null,
+      txCategory: prefill?.txCategory,
     })
   }
 
@@ -240,41 +249,9 @@ export default function QuickEventModal({
           </button>
         </div>
 
-        {mode === 'expense' && (
-          <div className="mt-4 flex flex-wrap gap-1.5">
-            {EXPENSE_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => {
-                  setCurrency('USD')
-                  setLabel(`${p.label} (${p.detail})`)
-                  setAmount(String(p.amountUsd))
-                }}
-                className="font-mono-num cursor-pointer rounded-lg border border-[#ff2e55]/30 bg-[#ff2e55]/10 px-2 py-1 text-[10px] font-semibold text-[#ff6b85] transition hover:border-[#ff2e55] hover:bg-[#ff2e55]/20"
-              >
-                {p.label.replace('Delivery: ', '').replace('Antojo nocturno: ', '')} (-US$ {p.amountUsd})
-              </button>
-            ))}
-          </div>
-        )}
-
-        {mode === 'income' && (
-          <div className="mt-4 flex flex-wrap gap-1.5">
-            {INCOME_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => {
-                  setCurrency('USD')
-                  setLabel(`${p.label} (${p.subtitle})`)
-                  setAmount(String(p.defaultAmountUsd))
-                }}
-                className="font-mono-num cursor-pointer rounded-lg border border-[#00e5ff]/30 bg-[#00e5ff]/10 px-2 py-1 text-[10px] font-semibold text-[#00e5ff] transition hover:border-[#00e5ff] hover:bg-[#00e5ff]/20"
-              >
-                {p.label} (+US$ {p.defaultAmountUsd})
-              </button>
-            ))}
+        {mode === 'income' && prefill?.projectName && (
+          <div className="mt-3 rounded-xl border border-[#00e5ff]/25 bg-[#00e5ff]/[0.07] px-3 py-2 font-mono-num text-[11px] text-[#00e5ff]">
+            Asociado al proyecto: <strong className="text-white">{prefill.projectName}</strong>
           </div>
         )}
 
