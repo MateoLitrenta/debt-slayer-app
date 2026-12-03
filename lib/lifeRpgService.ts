@@ -152,6 +152,8 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     net_worth: toNullableNumber(profile.net_worth),
     bank_balance_usd: toNullableNumber(profile.bank_balance_usd),
     cash_balance_usd: toNullableNumber(profile.cash_balance_usd),
+    bank_balance_ars: toNullableNumber(profile.bank_balance_ars),
+    cash_balance_ars: toNullableNumber(profile.cash_balance_ars),
     usd_ars_rate: toNullableNumber(profile.usd_ars_rate),
   }
 
@@ -193,8 +195,11 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     : ((customHabitsRes.data ?? []) as CustomHabitRow[])
 
   const metrics = computeLifeMetrics(assets, debts, monthlyTransactions, {
+    bankBalanceArs: normalizedProfile.bank_balance_ars,
+    cashBalanceArs: normalizedProfile.cash_balance_ars,
     bankBalanceUsd: normalizedProfile.bank_balance_usd,
     cashBalanceUsd: normalizedProfile.cash_balance_usd,
+    usdArsRate: normalizedProfile.usd_ars_rate,
   })
 
   return {
@@ -230,7 +235,14 @@ export async function syncProfileProgress(
   patch: Partial<
     Pick<
       ProfileRow,
-      'current_level' | 'current_xp' | 'net_worth' | 'bank_balance_usd' | 'cash_balance_usd' | 'usd_ars_rate'
+      | 'current_level'
+      | 'current_xp'
+      | 'net_worth'
+      | 'bank_balance_usd'
+      | 'cash_balance_usd'
+      | 'bank_balance_ars'
+      | 'cash_balance_ars'
+      | 'usd_ars_rate'
     >
   >,
 ) {
@@ -450,6 +462,8 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
 export async function persistInitialBalancesAtomic(
   userId: string,
   payload: {
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     usdArsRate: number | null
@@ -464,6 +478,28 @@ export async function persistInitialBalancesAtomic(
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_set_initial_balances_v2', {
+    p_user_id: userId,
+    p_bank_ars: payload.bankBalanceArs,
+    p_cash_ars: payload.cashBalanceArs,
+    p_bank_usd: payload.bankBalanceUsd,
+    p_cash_usd: payload.cashBalanceUsd,
+    p_usd_ars_rate: payload.usdArsRate,
+    p_total_assets: payload.totalAssets,
+    p_total_debt: payload.totalDebt,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
+  // Fallback a RPC v1 (002a) si 005 aún no fue aplicada en la base remota
   const { data, error } = await client.rpc('mvp_set_initial_balances', {
     p_user_id: userId,
     p_bank_usd: payload.bankBalanceUsd,
@@ -485,9 +521,10 @@ export async function persistInitialBalancesAtomic(
   const liquidityTotal =
     Math.round(((payload.bankBalanceUsd ?? 0) + (payload.cashBalanceUsd ?? 0)) * 100) / 100
 
-  // Fallback solo si 002a aún no fue aplicada en la base remota
   await Promise.all([
     syncProfileProgress(userId, {
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       usd_ars_rate: payload.usdArsRate,
@@ -517,6 +554,8 @@ export async function persistIncomeAtomic(
     txType: TransactionType
     nextLevel: number
     nextXp: number
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -526,6 +565,7 @@ export async function persistIncomeAtomic(
     currency: CurrencyCode
     originalAmount: number
     projectId?: string | null
+    jobId?: string | null
     clientTxId: string
   },
 ): Promise<{ atomic: boolean; duplicate: boolean }> {
@@ -533,6 +573,31 @@ export async function persistIncomeAtomic(
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_record_income_v2', {
+    p_user_id: userId,
+    p_account: payload.account,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_amount_usd: payload.amountUsd,
+    p_tx_type: payload.txType,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_total_assets: payload.totalAssets,
+    p_total_debt: payload.totalDebt,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_project_id: payload.projectId ?? null,
+    p_job_id: payload.jobId ?? null,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_income', {
     p_user_id: userId,
     p_account: payload.account,
@@ -576,6 +641,8 @@ export async function persistIncomeAtomic(
     syncProfileProgress(userId, {
       current_level: payload.nextLevel,
       current_xp: payload.nextXp,
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,
@@ -598,6 +665,8 @@ export async function persistExpenseAtomic(
     cardNextTotal?: number
     amountUsd: number
     txType: TransactionType
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -613,6 +682,27 @@ export async function persistExpenseAtomic(
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_record_expense_v2', {
+    p_user_id: userId,
+    p_source: payload.source,
+    p_card_debt_id: payload.cardDebtId ?? null,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_amount_usd: payload.amountUsd,
+    p_tx_type: payload.txType,
+    p_total_assets: payload.totalAssets,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_expense', {
     p_user_id: userId,
     p_source: payload.source,
@@ -646,6 +736,8 @@ export async function persistExpenseAtomic(
       payment_source: payload.source,
     }),
     syncProfileProgress(userId, {
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,
@@ -669,11 +761,15 @@ export async function persistDebtPaymentAtomic(
   payload: {
     debtId: string
     source: 'bank' | 'cash' | 'external'
+    paymentCurrency: CurrencyCode
+    sourceDebitAmount: number
     amountUsd: number
     nextPaidAmount: number
     debtIsActive: boolean
     nextLevel: number
     nextXp: number
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -687,6 +783,28 @@ export async function persistDebtPaymentAtomic(
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  // Intentar RPC multimoneda v2 (propuesta 005)
+  const v2 = await client.rpc('mvp_record_debt_payment_v2', {
+    p_user_id: userId,
+    p_debt_id: payload.debtId,
+    p_source: payload.source,
+    p_payment_currency: payload.paymentCurrency,
+    p_source_debit_amount: payload.sourceDebitAmount,
+    p_amount_usd: payload.amountUsd,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_total_assets: payload.totalAssets,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate) }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_debt_payment', {
     p_user_id: userId,
     p_debt_id: payload.debtId,
@@ -717,6 +835,8 @@ export async function persistDebtPaymentAtomic(
     syncProfileProgress(userId, {
       current_level: payload.nextLevel,
       current_xp: payload.nextXp,
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,
@@ -725,8 +845,8 @@ export async function persistDebtPaymentAtomic(
       type: 'debt_attack',
       amount: payload.amountUsd,
       description: payload.description,
-      currency: 'USD',
-      original_amount: payload.amountUsd,
+      currency: payload.paymentCurrency,
+      original_amount: payload.sourceDebitAmount,
       payment_source: payload.source,
     }),
     upsertDailyFinancialSnapshot(userId, {
@@ -750,6 +870,8 @@ export async function persistAssetAdditionAtomic(
     funding: 'initial' | 'bank' | 'cash'
     nextLevel: number
     nextXp: number
+    bankBalanceArs: number | null
+    cashBalanceArs: number | null
     bankBalanceUsd: number | null
     cashBalanceUsd: number | null
     totalAssets: number
@@ -763,6 +885,27 @@ export async function persistAssetAdditionAtomic(
   if (!client) return { atomic: false, duplicate: false }
 
   const snapshotDate = getBuenosAiresDateIso(new Date())
+
+  const v2 = await client.rpc('mvp_record_asset_addition_v2', {
+    p_user_id: userId,
+    p_name: payload.name,
+    p_value_usd: payload.valueUsd,
+    p_category: payload.category,
+    p_currency: payload.currency,
+    p_original_amount: payload.originalAmount,
+    p_funding: payload.funding,
+    p_next_level: payload.nextLevel,
+    p_next_xp: payload.nextXp,
+    p_snapshot_date: snapshotDate,
+    p_description: payload.description,
+    p_client_tx_id: payload.clientTxId,
+  })
+  if (!v2.error) {
+    const res = v2.data as { duplicate?: boolean; asset_id?: string } | null
+    return { atomic: true, duplicate: Boolean(res?.duplicate), assetId: res?.asset_id }
+  }
+  if (!isMissingRpcError(v2.error)) throw v2.error
+
   const { data, error } = await client.rpc('mvp_record_asset_addition', {
     p_user_id: userId,
     p_name: payload.name,
@@ -798,6 +941,8 @@ export async function persistAssetAdditionAtomic(
     syncProfileProgress(userId, {
       current_level: payload.nextLevel,
       current_xp: payload.nextXp,
+      bank_balance_ars: payload.bankBalanceArs,
+      cash_balance_ars: payload.cashBalanceArs,
       bank_balance_usd: payload.bankBalanceUsd,
       cash_balance_usd: payload.cashBalanceUsd,
       net_worth: payload.netWorth,

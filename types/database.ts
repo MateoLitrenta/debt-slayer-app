@@ -18,6 +18,8 @@ export interface ProfileRow {
   net_worth: number | null
   bank_balance_usd?: number | null
   cash_balance_usd?: number | null
+  bank_balance_ars?: number | null
+  cash_balance_ars?: number | null
   usd_ars_rate?: number | null
 }
 
@@ -134,6 +136,7 @@ export interface FinancialSnapshotRow {
   user_id: string
   snapshot_date: string
   liquidity_usd: number
+  liquidity_ars?: number
   assets_usd: number
   debts_usd: number
   net_worth_usd: number

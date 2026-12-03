@@ -296,10 +296,23 @@ export function convertToUsd(
   return Math.round((safe / rate) * 100) / 100
 }
 
+export function formatArs(amount: number): string {
+  const safe = Math.round(Number(amount) || 0)
+  const sign = safe < 0 ? '-' : ''
+  return `${sign}$ ${Math.abs(safe).toLocaleString('es-AR')}`
+}
+
+export function formatSignedArs(amount: number): string {
+  const safe = Math.round(Number(amount) || 0)
+  if (safe > 0) return `+$ ${safe.toLocaleString('es-AR')}`
+  if (safe < 0) return `-$ ${Math.abs(safe).toLocaleString('es-AR')}`
+  return '$ 0'
+}
+
 export function formatCurrencyAmount(amount: number, currency: CurrencyCode): string {
   const safe = Math.round(Number(amount) || 0)
   const sign = safe < 0 ? '-' : ''
-  const prefix = currency === 'ARS' ? 'ARS ' : 'US$ '
+  const prefix = currency === 'ARS' ? 'ARS $ ' : 'US$ '
   return `${sign}${prefix}${Math.abs(safe).toLocaleString('es-AR')}`
 }
 
@@ -336,21 +349,27 @@ export function getBuenosAiresDateIso(dateInput: Date | string = new Date()): st
 }
 
 export interface LiquidityBreakdown {
+  bankBalanceArs?: number | null
+  cashBalanceArs?: number | null
   bankBalanceUsd?: number | null
   cashBalanceUsd?: number | null
+  usdArsRate?: number | null
 }
 
 /**
- * Motor financiero mínimo viable (contabilidad sin doble conteo):
+ * Motor financiero multimoneda (contabilidad independiente ARS y USD sin doble conteo):
  *
- * - Liquidez (Dinero disponible) = saldos bancarios + efectivo (en USD).
+ * - Liquidez ARS (nominal) = Banco ARS + Efectivo ARS (jamás se altera al cambiar la cotización).
+ * - Liquidez USD (nominal) = Banco USD + Efectivo USD (jamás se altera al cambiar la cotización).
+ * - Equivalente consolidado en USD = Liquidez USD + (Liquidez ARS / cotización) SOLO si existe cotización válida.
+ *   Si hay saldo ARS ≠ 0 y NO hay cotización válida, el equivalente consolidado queda en `null` (Pendiente de cotización).
  * - Activos = suma de bienes e inversiones valuados en USD (distintos de liquidez).
  * - Deudas pendientes = suma de saldos impagos de deudas personales, tarjetas y préstamos.
- * - Patrimonio neto = Liquidez + Activos − Deudas pendientes.
+ * - Patrimonio neto = Liquidez consolidada + Activos − Deudas pendientes.
  * - Flujo de dinero (período mensual) = Ingresos del mes − Gastos del mes
  *   (calculado sobre TODOS los movimientos del mes calendario, sin tope de 80 filas,
  *   excluyendo saldos iniciales para evitar doble contabilización).
- * - Diferencia explícitamente campos sin registrar (`null`/`undefined`) de saldos en `US$ 0`.
+ * - Diferencia explícitamente campos sin registrar (`null`/`undefined`) de saldos en `0`.
  */
 export function computeLifeMetrics(
   assets: AssetRow[],
@@ -359,17 +378,54 @@ export function computeLifeMetrics(
   liquidity?: LiquidityBreakdown,
   referenceDate?: Date | string,
 ) {
-  const hasBankRegistered = isRegisteredNumber(liquidity?.bankBalanceUsd)
-  const hasCashRegistered = isRegisteredNumber(liquidity?.cashBalanceUsd)
-  const hasLiquidityRegistered = hasBankRegistered || hasCashRegistered
+  const hasBankArsRegistered = isRegisteredNumber(liquidity?.bankBalanceArs)
+  const hasCashArsRegistered = isRegisteredNumber(liquidity?.cashBalanceArs)
+  const hasArsLiquidityRegistered = hasBankArsRegistered || hasCashArsRegistered
 
-  const bankBalanceUsd = hasBankRegistered
+  const bankBalanceArs = hasBankArsRegistered
+    ? Math.round(Number(liquidity!.bankBalanceArs) * 100) / 100
+    : 0
+  const cashBalanceArs = hasCashArsRegistered
+    ? Math.round(Number(liquidity!.cashBalanceArs) * 100) / 100
+    : 0
+  const totalLiquidityArs = Math.round((bankBalanceArs + cashBalanceArs) * 100) / 100
+
+  const hasBankUsdRegistered = isRegisteredNumber(liquidity?.bankBalanceUsd)
+  const hasCashUsdRegistered = isRegisteredNumber(liquidity?.cashBalanceUsd)
+  const hasUsdLiquidityRegistered = hasBankUsdRegistered || hasCashUsdRegistered
+
+  const bankBalanceUsd = hasBankUsdRegistered
     ? Math.round(Number(liquidity!.bankBalanceUsd) * 100) / 100
     : 0
-  const cashBalanceUsd = hasCashRegistered
+  const cashBalanceUsd = hasCashUsdRegistered
     ? Math.round(Number(liquidity!.cashBalanceUsd) * 100) / 100
     : 0
-  const totalLiquidity = Math.round((bankBalanceUsd + cashBalanceUsd) * 100) / 100
+  const totalLiquidityUsd = Math.round((bankBalanceUsd + cashBalanceUsd) * 100) / 100
+
+  // Alias de compatibilidad hacia atrás
+  const hasBankRegistered = hasBankUsdRegistered
+  const hasCashRegistered = hasCashUsdRegistered
+  const hasLiquidityRegistered = hasArsLiquidityRegistered || hasUsdLiquidityRegistered
+
+  const hasValidRate = hasRegisteredUsdArsRate(liquidity?.usdArsRate)
+  const effectiveRate = hasValidRate ? Number(liquidity!.usdArsRate) : null
+  const pendingRateForConsolidation =
+    hasArsLiquidityRegistered && totalLiquidityArs !== 0 && !hasValidRate
+
+  const arsLiquidityInUsd: number | null =
+    !hasArsLiquidityRegistered || totalLiquidityArs === 0
+      ? 0
+      : effectiveRate !== null
+        ? Math.round((totalLiquidityArs / effectiveRate) * 100) / 100
+        : null
+
+  const consolidatedLiquidityUsd: number | null = !hasLiquidityRegistered
+    ? null
+    : arsLiquidityInUsd === null
+      ? null
+      : Math.round((totalLiquidityUsd + arsLiquidityInUsd) * 100) / 100
+
+  const totalLiquidity = consolidatedLiquidityUsd ?? totalLiquidityUsd
 
   const hasAssetsRegistered = assets.length > 0
   const totalAssets =
@@ -447,15 +503,29 @@ export function computeLifeMetrics(
   return {
     hasBankRegistered,
     hasCashRegistered,
+    hasBankArsRegistered,
+    hasCashArsRegistered,
+    hasArsLiquidityRegistered,
+    hasBankUsdRegistered,
+    hasCashUsdRegistered,
+    hasUsdLiquidityRegistered,
     hasLiquidityRegistered,
+    hasValidRate,
+    pendingRateForConsolidation,
+    arsLiquidityInUsd,
+    consolidatedLiquidityUsd,
     hasAssetsRegistered,
     hasDebtsRegistered,
     hasIncomeRegistered,
     hasExpenseRegistered,
     hasMonthlyFlowRegistered,
     hasFinancialData,
+    bankBalanceArs,
+    cashBalanceArs,
+    totalLiquidityArs,
     bankBalanceUsd,
     cashBalanceUsd,
+    totalLiquidityUsd,
     totalLiquidity,
     totalAssets,
     totalIncome: monthlyIncome,
@@ -514,16 +584,37 @@ export function computeFinancialHealthScore(
 }
 
 /**
- * Reglas puras de partida doble para operaciones financieras reales.
- * Evitan doble contabilización en pagos de deuda, compras de activos, gastos con tarjeta y saldos iniciales.
- * Preserva `null` en la cuenta que no fue modificada para no asumir saldos en cero sin registrar.
+ * Reglas puras de partida doble multimoneda (ARS y USD independientes).
+ * - Un movimiento en ARS afecta EXCLUSIVAMENTE cuentas en ARS (jamás modifica USD).
+ * - Un movimiento en USD afecta EXCLUSIVAMENTE cuentas en USD (jamás modifica ARS).
+ * - Preserva `null` en cualquier cuenta que no haya sido modificada.
  */
 export function applyLiquidityDelta(
   profile: ProfileRow,
   account: LiquidityAccount,
-  deltaUsd: number,
+  deltaAmount: number,
+  currency: CurrencyCode = 'USD',
 ): ProfileRow {
-  const safeDelta = Number.isFinite(deltaUsd) ? deltaUsd : 0
+  const safeDelta = Number.isFinite(deltaAmount) ? deltaAmount : 0
+  if (currency === 'ARS') {
+    if (account === 'bank') {
+      const currentBankArs = isRegisteredNumber(profile.bank_balance_ars)
+        ? Number(profile.bank_balance_ars)
+        : 0
+      return {
+        ...profile,
+        bank_balance_ars: Math.round((currentBankArs + safeDelta) * 100) / 100,
+      }
+    }
+    const currentCashArs = isRegisteredNumber(profile.cash_balance_ars)
+      ? Number(profile.cash_balance_ars)
+      : 0
+    return {
+      ...profile,
+      cash_balance_ars: Math.round((currentCashArs + safeDelta) * 100) / 100,
+    }
+  }
+
   if (account === 'bank') {
     const currentBank = isRegisteredNumber(profile.bank_balance_usd)
       ? Number(profile.bank_balance_usd)
@@ -542,6 +633,8 @@ export function applyDebtPaymentAccounting(params: {
   debtId: string
   amountUsd: number
   source: DebtPaymentSource
+  paymentCurrency?: CurrencyCode
+  sourceDebitAmount?: number
 }) {
   const target = params.debts.find((d) => d.id === params.debtId)
   if (!target) {
@@ -549,6 +642,7 @@ export function applyDebtPaymentAccounting(params: {
       profile: params.profile,
       debts: params.debts,
       effectivePayment: 0,
+      sourceDebitAmount: 0,
       debtCancelled: false,
       target: null as DebtRow | null,
     }
@@ -563,15 +657,24 @@ export function applyDebtPaymentAccounting(params: {
     d.id === params.debtId ? { ...d, paid_amount: nextPaid, is_active: !debtCancelled } : d,
   )
 
+  const paymentCurrency: CurrencyCode = params.paymentCurrency ?? 'USD'
+  const ratio =
+    params.amountUsd > 0 ? Math.min(1, effectivePayment / params.amountUsd) : 0
+  const debitAmount =
+    paymentCurrency === 'ARS' && isRegisteredNumber(params.sourceDebitAmount)
+      ? Math.round(Number(params.sourceDebitAmount) * ratio * 100) / 100
+      : effectivePayment
+
   const nextProfile =
     params.source === 'bank' || params.source === 'cash'
-      ? applyLiquidityDelta(params.profile, params.source, -effectivePayment)
+      ? applyLiquidityDelta(params.profile, params.source, -debitAmount, paymentCurrency)
       : params.profile
 
   return {
     profile: nextProfile,
     debts: nextDebts,
     effectivePayment,
+    sourceDebitAmount: debitAmount,
     debtCancelled,
     target,
   }
@@ -583,15 +686,17 @@ export function applyExpenseAccounting(params: {
   amountUsd: number
   source: ExpensePaymentSource
   cardDebtId?: string
+  currency?: CurrencyCode
+  originalAmount?: number
 }) {
-  const cleanAmount = Math.max(0, Math.round(params.amountUsd * 100) / 100)
+  const cleanUsd = Math.max(0, Math.round(params.amountUsd * 100) / 100)
   if (params.source === 'card' && params.cardDebtId) {
     // Gasto con tarjeta: sube el saldo de la tarjeta, NO descuenta efectivo/banco (evita doble conteo)
     const nextDebts = params.debts.map((d) =>
       d.id === params.cardDebtId
         ? {
             ...d,
-            total_amount: Math.round((Number(d.total_amount) + cleanAmount) * 100) / 100,
+            total_amount: Math.round((Number(d.total_amount) + cleanUsd) * 100) / 100,
             is_active: true,
           }
         : d,
@@ -603,9 +708,14 @@ export function applyExpenseAccounting(params: {
     }
   }
 
+  const currency: CurrencyCode = params.currency ?? 'USD'
+  const debitAmount =
+    currency === 'ARS' && isRegisteredNumber(params.originalAmount)
+      ? Math.max(0, Math.round(Number(params.originalAmount) * 100) / 100)
+      : cleanUsd
   const account: LiquidityAccount = params.source === 'cash' ? 'cash' : 'bank'
   return {
-    profile: applyLiquidityDelta(params.profile, account, -cleanAmount),
+    profile: applyLiquidityDelta(params.profile, account, -debitAmount, currency),
     debts: params.debts,
     usedCard: false,
   }
@@ -616,11 +726,18 @@ export function applyAssetAdditionAccounting(params: {
   assets: AssetRow[]
   newAsset: AssetRow
   funding: AssetFundingSource
+  currency?: CurrencyCode
+  originalAmount?: number
 }) {
   const nextAssets = [params.newAsset, ...params.assets]
+  const currency: CurrencyCode = params.currency ?? 'USD'
+  const debitAmount =
+    currency === 'ARS' && isRegisteredNumber(params.originalAmount ?? params.newAsset.original_amount)
+      ? Math.max(0, Math.round(Number(params.originalAmount ?? params.newAsset.original_amount) * 100) / 100)
+      : Number(params.newAsset.value_amount)
   const nextProfile =
     params.funding === 'bank' || params.funding === 'cash'
-      ? applyLiquidityDelta(params.profile, params.funding, -Number(params.newAsset.value_amount))
+      ? applyLiquidityDelta(params.profile, params.funding, -debitAmount, currency)
       : params.profile
 
   return {
@@ -764,6 +881,8 @@ export function createEmptyDashboardSnapshot(userId = DEMO_USER_ID): DashboardSn
       net_worth: null,
       bank_balance_usd: null,
       cash_balance_usd: null,
+      bank_balance_ars: null,
+      cash_balance_ars: null,
       usd_ars_rate: null,
     },
     assets: [],
