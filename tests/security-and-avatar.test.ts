@@ -163,13 +163,26 @@ test('Propuesta SQL de seguridad elimina políticas vulnerables y aplica RLS est
   }
   assert.ok(containmentSql.includes('REVOKE ALL ON public.profiles'))
 
-  const authGateCode = fs.readFileSync(
-    path.resolve(process.cwd(), 'components/AuthGatePanel.tsx'),
+  const serverAuthCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'lib/serverAuth.ts'),
     'utf8',
   )
-  assert.ok(authGateCode.includes('signInWithPassword'))
-  assert.ok(authGateCode.includes('signOut'))
-  assert.ok(authGateCode.includes('resetPasswordForEmail'))
+  const logoutRouteCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'app/api/auth/logout/route.ts'),
+    'utf8',
+  )
+  const recoveryRouteCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'app/api/auth/recovery/route.ts'),
+    'utf8',
+  )
+  const terminalCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/SecretAccessTerminal.tsx'),
+    'utf8',
+  )
+  assert.ok(serverAuthCode.includes('signInWithPassword'))
+  assert.ok(logoutRouteCode.includes('signOut'))
+  assert.ok(recoveryRouteCode.includes('resetPasswordForEmail'))
+  assert.ok(!terminalCode.includes('type="email"'), 'La terminal no debe mostrar campo de correo')
 })
 
 test('Avatar CHICHA: sprites por capas existentes, escenario independiente y reduced-motion', () => {

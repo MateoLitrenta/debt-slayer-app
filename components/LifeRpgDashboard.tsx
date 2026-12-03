@@ -14,7 +14,9 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import AssetsPanel from '@/components/AssetsPanel'
-import AuthGatePanel from '@/components/AuthGatePanel'
+import SecretAccessTerminal, {
+  type TerminalSessionTokens,
+} from '@/components/SecretAccessTerminal'
 import CashFlowDeck from '@/components/CashFlowDeck'
 import DebtCard from '@/components/DebtCard'
 import HeroSection from '@/components/HeroSection'
@@ -121,8 +123,9 @@ export default function LifeRpgDashboard() {
   const [authenticatedOwnerId, setAuthenticatedOwnerId] = useState<string | null>(null)
   const [authBlockReason, setAuthBlockReason] = useState<
     'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden' | null
-  >(null)
+  >(() => (isStrictSupabaseAuthEnabled() ? 'unauthenticated' : null))
   const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
+  const [previewTerminalOpen, setPreviewTerminalOpen] = useState(false)
   const [initialLoading, setInitialLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
@@ -194,6 +197,10 @@ export default function LifeRpgDashboard() {
     if (isolated) {
       let restored = false
       if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search)
+        if (params.get('terminal') === '1') {
+          setPreviewTerminalOpen(true)
+        }
         try {
           const raw = window.localStorage.getItem(SANDBOX_STORAGE_KEY)
           if (raw) {
@@ -253,26 +260,80 @@ export default function LifeRpgDashboard() {
 
         if (strictAuthEnabled) {
           if (!client) {
-            if (active) setAuthBlockReason('unauthenticated')
-            return
-          }
-          const {
-            data: { session },
-          } = await client.auth.getSession()
-          const check = validateOwnerSession(session?.user, { isSandbox: isolated })
-          if (!check.authorized || !check.userId) {
             if (active) {
               setAuthenticatedOwnerId(null)
               setDbConnected(false)
-              if (check.reason !== 'sandbox_isolated' && check.reason !== 'ok') {
-                setAuthBlockReason(check.reason)
-              }
+              setAuthBlockReason('unauthenticated')
             }
             return
           }
-          targetUserId = check.userId
+
+          // Verificar sesión real del lado servidor mediante cookie HttpOnly (jamás localStorage)
+          let verifiedUserId: string | null = null
+          try {
+            const sessionRes = await fetch('/api/auth/session', {
+              method: 'GET',
+              credentials: 'same-origin',
+              cache: 'no-store',
+            })
+            const sessionJson = (await sessionRes.json().catch(() => ({}))) as {
+              authenticated?: boolean
+              userId?: string
+              accessToken?: string
+              refreshToken?: string
+              reason?: 'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden'
+            }
+
+            if (
+              sessionRes.ok &&
+              sessionJson.authenticated &&
+              sessionJson.userId &&
+              sessionJson.accessToken &&
+              sessionJson.refreshToken
+            ) {
+              const { data: setSessionData, error: setSessionError } =
+                await client.auth.setSession({
+                  access_token: sessionJson.accessToken,
+                  refresh_token: sessionJson.refreshToken,
+                })
+              if (!setSessionError) {
+                const check = validateOwnerSession(setSessionData.user, { isSandbox: isolated })
+                if (check.authorized && check.userId) {
+                  verifiedUserId = check.userId
+                } else if (active && check.reason !== 'sandbox_isolated' && check.reason !== 'ok') {
+                  setAuthenticatedOwnerId(null)
+                  setDbConnected(false)
+                  setAuthBlockReason(check.reason)
+                  return
+                }
+              }
+            } else if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason(sessionJson.reason ?? 'unauthenticated')
+              return
+            }
+          } catch {
+            if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason('unauthenticated')
+            }
+            return
+          }
+
+          if (!verifiedUserId) {
+            if (active) {
+              setAuthenticatedOwnerId(null)
+              setDbConnected(false)
+              setAuthBlockReason('unauthenticated')
+            }
+            return
+          }
+
+          targetUserId = verifiedUserId
           if (active) {
-            setAuthenticatedOwnerId(check.userId)
+            setAuthenticatedOwnerId(verifiedUserId)
             setAuthBlockReason(null)
           }
         }
@@ -391,10 +452,38 @@ export default function LifeRpgDashboard() {
     ...extra,
   })
 
-  const handleSignOut = async () => {
+  const handleTerminalAccessGranted = useCallback(async (tokens?: TerminalSessionTokens) => {
     const client = getSupabaseClient()
-    if (!client) return
-    await client.auth.signOut()
+    if (client && tokens?.accessToken && tokens?.refreshToken) {
+      await client.auth
+        .setSession({
+          access_token: tokens.accessToken,
+          refresh_token: tokens.refreshToken,
+        })
+        .catch(() => {})
+    }
+    if (tokens?.userId) {
+      setAuthenticatedOwnerId(tokens.userId)
+      setAuthBlockReason(null)
+    }
+    setAuthRefreshNonce((n) => n + 1)
+  }, [])
+
+  const handleSignOut = async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+    } catch {
+      // Continuar limpieza local de memoria aunque la red falle
+    }
+    const client = getSupabaseClient()
+    if (client) {
+      await client.auth.signOut().catch(() => {})
+    }
+    setData(createEmptyDashboardSnapshot())
     setAuthenticatedOwnerId(null)
     setDbConnected(false)
     setAuthBlockReason('unauthenticated')
@@ -1825,11 +1914,32 @@ export default function LifeRpgDashboard() {
     }
   }
 
-  if (strictAuthEnabled && !isSandbox && authBlockReason) {
+  if (isSandbox && previewTerminalOpen) {
     return (
-      <AuthGatePanel
-        reason={authBlockReason}
-        onSignedIn={() => setAuthRefreshNonce((n) => n + 1)}
+      <SecretAccessTerminal
+        previewMode
+        onAccessGranted={() => setPreviewTerminalOpen(false)}
+        onExitPreview={() => setPreviewTerminalOpen(false)}
+      />
+    )
+  }
+
+  if (strictAuthEnabled && !isSandbox && initialLoading && !authenticatedOwnerId) {
+    return (
+      <div className="fixed inset-0 z-50 flex min-h-screen flex-col items-center justify-center bg-[#05070c] px-4 text-slate-100">
+        <div className="flex items-center gap-3 rounded-xl border border-[#00e5ff]/30 bg-[#080c14]/90 px-5 py-3.5 font-mono-num text-xs tracking-[0.18em] text-[#00e5ff]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>DEBT SLAYER // VERIFICANDO SESIÓN PRIVADA...</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (strictAuthEnabled && !isSandbox && (authBlockReason || !authenticatedOwnerId)) {
+    return (
+      <SecretAccessTerminal
+        reason={authBlockReason ?? 'unauthenticated'}
+        onAccessGranted={handleTerminalAccessGranted}
       />
     )
   }
@@ -1863,6 +1973,13 @@ export default function LifeRpgDashboard() {
               Entorno de Preview aislado · Partida vacía de prueba · Ninguna acción modifica tu base
               de producción.
             </span>
+            <button
+              type="button"
+              onClick={() => setPreviewTerminalOpen(true)}
+              className="cursor-pointer rounded border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-2 py-0.5 text-[10px] font-semibold text-[#00e5ff] transition hover:border-[#00e5ff]/80 hover:bg-[#00e5ff]/20"
+            >
+              Probar terminal de acceso
+            </button>
             <button
               type="button"
               onClick={() => {

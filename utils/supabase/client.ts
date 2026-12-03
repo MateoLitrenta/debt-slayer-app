@@ -34,11 +34,18 @@ let browserClient: SupabaseClient | null = null
 export function getSupabaseClient(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null
   if (!browserClient) {
+    const strictAuth = process.env.NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH === 'true'
     browserClient = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-      },
+      auth: strictAuth
+        ? {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+          }
+        : {
+            persistSession: true,
+            autoRefreshToken: true,
+          },
     })
   }
   return browserClient

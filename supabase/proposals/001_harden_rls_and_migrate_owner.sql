@@ -1,13 +1,18 @@
 -- =============================================================================
--- PROPUESTA DE MIGRACIÓN (NO EJECUTADA EN PRODUCCIÓN)
+-- PROPUESTA DE MIGRACIÓN (NO EJECUTADA EN PRODUCCIÓN — REQUIERE AUTORIZACIÓN)
 -- Archivo: supabase/proposals/001_harden_rls_and_migrate_owner.sql
+-- Actualizada para Debt Slayer V1.2 (cubre las 11 tablas y todas las RPCs mvp_*)
+--
 -- Objetivo:
 --   1. Migrar el perfil existente (11111111-1111-1111-1111-111111111111) y todos
---      sus registros hijos al auth.users.id real del propietario SIN pérdida de datos.
---   2. Eliminar las 5 políticas públicas vulnerables (*_chicha_personal_access).
---   3. Revocar permisos de tabla del rol anon.
+--      sus registros hijos al auth.users.id real del propietario SIN pérdida de datos
+--      (preservando saldos USD/ARS, cotización, deudas, prioridades, proyectos, trabajos).
+--   2. Eliminar TODAS las políticas públicas vulnerables (*_chicha_personal_access).
+--   3. Revocar TODOS los permisos de tabla y RPCs del rol anon.
 --   4. Aplicar políticas RLS estrictas TO authenticated basadas en auth.uid()
---      y claim inmutable app_metadata.debt_slayer_owner = true.
+--      y claim inmutable app_metadata.debt_slayer_owner = true en las 11 tablas:
+--        profiles, assets, debts, physical_stats, transactions, financial_snapshots,
+--        income_sources, user_projects, expense_templates, custom_habits, user_jobs.
 --   5. Enlazar public.profiles(id) -> auth.users(id) con ON DELETE RESTRICT.
 --
 -- INSTRUCCIONES:
@@ -21,14 +26,23 @@ DO $$
 DECLARE
   v_legacy_id uuid := '11111111-1111-1111-1111-111111111111'::uuid;
   v_owner_id  uuid := '00000000-0000-0000-0000-000000000000'::uuid; -- <-- REEMPLAZAR CON <OWNER_AUTH_UID>
-  v_assets_before integer;
-  v_debts_before integer;
-  v_phys_before integer;
-  v_tx_before integer;
-  v_assets_after integer;
-  v_debts_after integer;
-  v_phys_after integer;
-  v_tx_after integer;
+  v_table text;
+  v_child_tables text[] := ARRAY[
+    'assets',
+    'debts',
+    'physical_stats',
+    'transactions',
+    'financial_snapshots',
+    'income_sources',
+    'user_projects',
+    'expense_templates',
+    'custom_habits',
+    'user_jobs'
+  ];
+  v_before integer;
+  v_after integer;
+  v_cols text;
+  v_select_cols text;
 BEGIN
   IF v_owner_id = '00000000-0000-0000-0000-000000000000'::uuid THEN
     RAISE EXCEPTION 'Debés reemplazar v_owner_id por el UUID real de auth.users antes de ejecutar esta migración.';
@@ -38,54 +52,68 @@ BEGIN
     RAISE EXCEPTION 'El usuario % no existe en auth.users. Crealo primero en Authentication -> Users.', v_owner_id;
   END IF;
 
-  -- Marcar claim de propietario en app_metadata (no editable por el usuario)
+  -- Marcar claim inmutable de propietario en app_metadata (no editable por el usuario)
   UPDATE auth.users
   SET raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"debt_slayer_owner": true}'::jsonb
   WHERE id = v_owner_id;
 
-  -- Conteos previos para auditoría de integridad
-  SELECT count(*) INTO v_assets_before FROM public.assets WHERE user_id = v_legacy_id;
-  SELECT count(*) INTO v_debts_before  FROM public.debts WHERE user_id = v_legacy_id;
-  SELECT count(*) INTO v_phys_before   FROM public.physical_stats WHERE user_id = v_legacy_id;
-  SELECT count(*) INTO v_tx_before     FROM public.transactions WHERE user_id = v_legacy_id;
-
-  -- 1) Copiar perfil existente al nuevo UUID (preservando nivel, XP, patrimonio y username)
+  -- 1) Copiar perfil existente preservando TODAS las columnas de liquidez USD/ARS y progreso
   IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_legacy_id)
      AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = v_owner_id) THEN
-    INSERT INTO public.profiles (id, username, current_level, current_xp, net_worth)
-    SELECT v_owner_id, username, current_level, current_xp, net_worth
-    FROM public.profiles
-    WHERE id = v_legacy_id;
+    v_cols := 'id, username, current_level, current_xp, net_worth';
+    v_select_cols := format('%L::uuid, username, current_level, current_xp, net_worth', v_owner_id);
+
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'bank_balance_usd') THEN
+      v_cols := v_cols || ', bank_balance_usd';
+      v_select_cols := v_select_cols || ', bank_balance_usd';
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'cash_balance_usd') THEN
+      v_cols := v_cols || ', cash_balance_usd';
+      v_select_cols := v_select_cols || ', cash_balance_usd';
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'bank_balance_ars') THEN
+      v_cols := v_cols || ', bank_balance_ars';
+      v_select_cols := v_select_cols || ', bank_balance_ars';
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'cash_balance_ars') THEN
+      v_cols := v_cols || ', cash_balance_ars';
+      v_select_cols := v_select_cols || ', cash_balance_ars';
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'usd_ars_rate') THEN
+      v_cols := v_cols || ', usd_ars_rate';
+      v_select_cols := v_select_cols || ', usd_ars_rate';
+    END IF;
+
+    EXECUTE format(
+      'INSERT INTO public.profiles (%s) SELECT %s FROM public.profiles WHERE id = %L',
+      v_cols,
+      v_select_cols,
+      v_legacy_id
+    );
   END IF;
 
-  -- 2) Reasignar todas las filas hijas al nuevo UUID sin disparar ON DELETE CASCADE
-  UPDATE public.assets         SET user_id = v_owner_id WHERE user_id = v_legacy_id;
-  UPDATE public.debts          SET user_id = v_owner_id WHERE user_id = v_legacy_id;
-  UPDATE public.physical_stats SET user_id = v_owner_id WHERE user_id = v_legacy_id;
-  UPDATE public.transactions   SET user_id = v_owner_id WHERE user_id = v_legacy_id;
+  -- 2) Reasignar TODAS las filas hijas existentes y verificar integridad tabla por tabla
+  FOREACH v_table IN ARRAY v_child_tables LOOP
+    IF to_regclass('public.' || v_table) IS NOT NULL THEN
+      EXECUTE format('SELECT count(*) FROM public.%I WHERE user_id = %L', v_table, v_legacy_id)
+        INTO v_before;
 
-  IF to_regclass('public.financial_snapshots') IS NOT NULL THEN
-    EXECUTE format('UPDATE public.financial_snapshots SET user_id = %L WHERE user_id = %L', v_owner_id, v_legacy_id);
-  END IF;
+      EXECUTE format('UPDATE public.%I SET user_id = %L WHERE user_id = %L', v_table, v_owner_id, v_legacy_id);
 
-  -- 3) Verificar integridad exacta antes de quitar el perfil placeholder
-  SELECT count(*) INTO v_assets_after FROM public.assets WHERE user_id = v_owner_id;
-  SELECT count(*) INTO v_debts_after  FROM public.debts WHERE user_id = v_owner_id;
-  SELECT count(*) INTO v_phys_after   FROM public.physical_stats WHERE user_id = v_owner_id;
-  SELECT count(*) INTO v_tx_after     FROM public.transactions WHERE user_id = v_owner_id;
+      EXECUTE format('SELECT count(*) FROM public.%I WHERE user_id = %L', v_table, v_owner_id)
+        INTO v_after;
 
-  IF v_assets_after < v_assets_before
-     OR v_debts_after < v_debts_before
-     OR v_phys_after < v_phys_before
-     OR v_tx_after < v_tx_before THEN
-    RAISE EXCEPTION 'Falló la verificación de integridad de registros migrados. Se revierte la transacción.';
-  END IF;
+      IF v_after < v_before THEN
+        RAISE EXCEPTION 'Falló verificación de integridad migrando %. Se revierte la transacción.', v_table;
+      END IF;
+    END IF;
+  END LOOP;
 
-  -- 4) Eliminar únicamente el registro placeholder ya sin hijos
+  -- 3) Eliminar únicamente el registro placeholder legado ya sin hijos
   DELETE FROM public.profiles WHERE id = v_legacy_id;
 END $$;
 
--- 5) Enlazar profiles.id con auth.users(id) protegiendo contra borrado accidental
+-- 4) Enlazar profiles.id con auth.users(id) protegiendo contra borrado accidental
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -101,35 +129,23 @@ BEGIN
   END IF;
 END $$;
 
--- 6) Revocar todo acceso del rol anon sobre las tablas financieras
+-- 5) Endurecer public.profiles y tablas base (revocar anon, eliminar políticas vulnerables, RLS estricta)
 REVOKE ALL ON public.profiles, public.assets, public.debts, public.physical_stats, public.transactions FROM anon;
-
--- 7) Garantizar RLS habilitada y forzada en todas las tablas
+GRANT SELECT, INSERT, UPDATE ON public.profiles TO authenticated;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.assets ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.debts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.physical_stats ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
 
--- 8) Eliminar TODAS las políticas anteriores (incluidas las 5 vulnerables *_chicha_personal_access)
 DROP POLICY IF EXISTS profiles_chicha_personal_access ON public.profiles;
 DROP POLICY IF EXISTS assets_chicha_personal_access ON public.assets;
 DROP POLICY IF EXISTS debts_chicha_personal_access ON public.debts;
 DROP POLICY IF EXISTS physical_stats_chicha_personal_access ON public.physical_stats;
 DROP POLICY IF EXISTS transactions_chicha_personal_access ON public.transactions;
-
 DROP POLICY IF EXISTS profiles_select_own ON public.profiles;
 DROP POLICY IF EXISTS profiles_insert_own ON public.profiles;
 DROP POLICY IF EXISTS profiles_update_own ON public.profiles;
-DROP POLICY IF EXISTS assets_all_own ON public.assets;
-DROP POLICY IF EXISTS debts_all_own ON public.debts;
-DROP POLICY IF EXISTS physical_stats_all_own ON public.physical_stats;
-DROP POLICY IF EXISTS transactions_all_own ON public.transactions;
+DROP POLICY IF EXISTS profiles_owner_select ON public.profiles;
+DROP POLICY IF EXISTS profiles_owner_insert ON public.profiles;
+DROP POLICY IF EXISTS profiles_owner_update ON public.profiles;
 
--- 9) Crear políticas estrictas TO authenticated (auth.uid() + app_metadata.debt_slayer_owner = true)
---    Sin políticas duplicadas -> elimina también las 95 advertencias de Performance Advisor.
-
--- PROFILES
 CREATE POLICY profiles_owner_select
   ON public.profiles FOR SELECT TO authenticated
   USING (
@@ -155,176 +171,82 @@ CREATE POLICY profiles_owner_update
     AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
   );
 
--- ASSETS
-CREATE POLICY assets_owner_select
-  ON public.assets FOR SELECT TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
+-- 6) Endurecer TODAS las tablas hijas existentes (10 tablas -> total 11 con profiles)
+DO $$
+DECLARE
+  v_table text;
+  v_tables text[] := ARRAY[
+    'assets',
+    'debts',
+    'physical_stats',
+    'transactions',
+    'financial_snapshots',
+    'income_sources',
+    'user_projects',
+    'expense_templates',
+    'custom_habits',
+    'user_jobs'
+  ];
+BEGIN
+  FOREACH v_table IN ARRAY v_tables LOOP
+    IF to_regclass('public.' || v_table) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON public.%I FROM anon', v_table);
+      EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO authenticated', v_table);
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', v_table);
 
-CREATE POLICY assets_owner_insert
-  ON public.assets FOR INSERT TO authenticated
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_table || '_chicha_personal_access', v_table);
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_table || '_all_own', v_table);
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_table || '_owner_select', v_table);
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_table || '_owner_insert', v_table);
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_table || '_owner_update', v_table);
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_table || '_owner_delete', v_table);
 
-CREATE POLICY assets_owner_update
-  ON public.assets FOR UPDATE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  )
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
+      EXECUTE format(
+        'CREATE POLICY %I ON public.%I FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> ''app_metadata'' ->> ''debt_slayer_owner'')::boolean, false) IS TRUE)',
+        v_table || '_owner_select',
+        v_table
+      );
+      EXECUTE format(
+        'CREATE POLICY %I ON public.%I FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> ''app_metadata'' ->> ''debt_slayer_owner'')::boolean, false) IS TRUE)',
+        v_table || '_owner_insert',
+        v_table
+      );
+      EXECUTE format(
+        'CREATE POLICY %I ON public.%I FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> ''app_metadata'' ->> ''debt_slayer_owner'')::boolean, false) IS TRUE) WITH CHECK ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> ''app_metadata'' ->> ''debt_slayer_owner'')::boolean, false) IS TRUE)',
+        v_table || '_owner_update',
+        v_table
+      );
+      EXECUTE format(
+        'CREATE POLICY %I ON public.%I FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> ''app_metadata'' ->> ''debt_slayer_owner'')::boolean, false) IS TRUE)',
+        v_table || '_owner_delete',
+        v_table
+      );
+    END IF;
+  END LOOP;
+END $$;
 
-CREATE POLICY assets_owner_delete
-  ON public.assets FOR DELETE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
+-- 7) Revocar EXECUTE de anon/PUBLIC sobre todas las RPCs financieras mvp_*
+DO $$
+DECLARE
+  v_proc record;
+BEGIN
+  FOR v_proc IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname LIKE 'mvp_%'
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', v_proc.sig);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', v_proc.sig);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', v_proc.sig);
+  END LOOP;
+END $$;
 
--- DEBTS
-CREATE POLICY debts_owner_select
-  ON public.debts FOR SELECT TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY debts_owner_insert
-  ON public.debts FOR INSERT TO authenticated
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY debts_owner_update
-  ON public.debts FOR UPDATE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  )
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY debts_owner_delete
-  ON public.debts FOR DELETE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
--- PHYSICAL STATS
-CREATE POLICY physical_stats_owner_select
-  ON public.physical_stats FOR SELECT TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY physical_stats_owner_insert
-  ON public.physical_stats FOR INSERT TO authenticated
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY physical_stats_owner_update
-  ON public.physical_stats FOR UPDATE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  )
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY physical_stats_owner_delete
-  ON public.physical_stats FOR DELETE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
--- TRANSACTIONS
-CREATE POLICY transactions_owner_select
-  ON public.transactions FOR SELECT TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY transactions_owner_insert
-  ON public.transactions FOR INSERT TO authenticated
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY transactions_owner_update
-  ON public.transactions FOR UPDATE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  )
-  WITH CHECK (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
-CREATE POLICY transactions_owner_delete
-  ON public.transactions FOR DELETE TO authenticated
-  USING (
-    (SELECT auth.uid()) = user_id
-    AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE
-  );
-
--- 10) Índices recomendados sobre user_id para rendimiento óptimo de RLS
+-- 8) Índices recomendados sobre user_id para rendimiento óptimo de RLS
 CREATE INDEX IF NOT EXISTS idx_assets_user_id ON public.assets (user_id);
 CREATE INDEX IF NOT EXISTS idx_debts_user_id ON public.debts (user_id);
 CREATE INDEX IF NOT EXISTS idx_physical_stats_user_id ON public.physical_stats (user_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_user_created ON public.transactions (user_id, created_at DESC);
-
--- 11) Si financial_snapshots ya existía por 002a (modo diferido), cerrarla también al propietario
-DO $$
-BEGIN
-  IF to_regclass('public.financial_snapshots') IS NOT NULL THEN
-    EXECUTE 'REVOKE ALL ON public.financial_snapshots FROM anon';
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.financial_snapshots TO authenticated';
-    EXECUTE 'ALTER TABLE public.financial_snapshots ENABLE ROW LEVEL SECURITY';
-    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_chicha_personal_access ON public.financial_snapshots';
-    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_all_own ON public.financial_snapshots';
-    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_select ON public.financial_snapshots';
-    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_insert ON public.financial_snapshots';
-    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_update ON public.financial_snapshots';
-    EXECUTE 'DROP POLICY IF EXISTS financial_snapshots_owner_delete ON public.financial_snapshots';
-
-    EXECUTE $p$
-      CREATE POLICY financial_snapshots_owner_select ON public.financial_snapshots FOR SELECT TO authenticated
-      USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
-    $p$;
-    EXECUTE $p$
-      CREATE POLICY financial_snapshots_owner_insert ON public.financial_snapshots FOR INSERT TO authenticated
-      WITH CHECK ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
-    $p$;
-    EXECUTE $p$
-      CREATE POLICY financial_snapshots_owner_update ON public.financial_snapshots FOR UPDATE TO authenticated
-      USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
-      WITH CHECK ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
-    $p$;
-    EXECUTE $p$
-      CREATE POLICY financial_snapshots_owner_delete ON public.financial_snapshots FOR DELETE TO authenticated
-      USING ((SELECT auth.uid()) = user_id AND coalesce(((SELECT auth.jwt()) -> 'app_metadata' ->> 'debt_slayer_owner')::boolean, false) IS TRUE)
-    $p$;
-  END IF;
-END $$;
 
 COMMIT;

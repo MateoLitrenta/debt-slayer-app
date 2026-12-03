@@ -107,3 +107,43 @@ Si se necesitara cortar el acceso público de inmediato (en segundos) antes de f
 ### Paso 5 — Procedimiento de recuperación / Rollback
 - Si ocurre cualquier error durante la ejecución SQL, PostgreSQL revierte la transacción automáticamente (`ROLLBACK`) sin modificar datos.
 - Si el propietario no pudiera acceder tras migrar por falta de claim refrescado, usar [001_rollback_plan.sql](../supabase/proposals/001_rollback_plan.sql) (re-aplicar `raw_app_meta_data` + `signOut`/`signIn`) o restaurar desde el respaldo del Paso 1. **Nunca reabrir políticas públicas `anon`.**
+
+
+---
+
+## 7. Actualización V1.2 — Terminal de Acceso Privado de Ciencia Ficción (Validación Exclusiva en Servidor)
+
+En Debt Slayer V1.2 la pantalla de acceso tradicional fue reemplazada por una **terminal privada de ciencia ficción** (`components/SecretAccessTerminal.tsx`) con un único campo enmascarado libre (sin correo, sin nombre de usuario, sin pistas, sin longitud visible ni validación en vivo).
+
+### 7.1 Arquitectura de seguridad real
+
+- **Validación exclusivamente del lado servidor**:
+  - `POST /api/auth/terminal` recibe el código exacto ingresado (preservando letras, números, espacios y símbolos sin `.trim()`) y lo valida en el servidor contra Supabase Auth (`signInWithPassword`) usando la variable de entorno **solo servidor** `DEBT_SLAYER_OWNER_EMAIL`.
+  - Jamás se expone ningún código, hash, correo ni credencial en el bundle de cliente, en variables `NEXT_PUBLIC_*`, en `localStorage`, en pruebas ni en GitHub.
+  - No existe ningún código por defecto embebido en la aplicación.
+- **Sesión persistente mediante cookies `HttpOnly`**:
+  - Al validarse la identidad y confirmar `app_metadata.debt_slayer_owner === true`, el servidor emite cookies `ds_auth_access` y `ds_auth_refresh` con atributos `HttpOnly; SameSite=Lax; Secure` (en producción HTTPS).
+  - En modo estricto (`NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`), el cliente Supabase del navegador funciona con `persistSession: false` (solo memoria). Manipular `localStorage` no otorga acceso ni permite falsificar la sesión.
+  - `GET /api/auth/session` verifica y rota los tokens desde las cookies `HttpOnly` del servidor; `POST /api/auth/logout` revoca la sesión y elimina las cookies.
+- **Protección contra fuerza bruta**:
+  - `lib/serverAuth.ts` limita los intentos fallidos por IP (máximo 5 fallos en ventana de 15 minutos → bloqueo temporal HTTP `429` con cabecera `Retry-After`) y aplica piso mínimo de latencia ante rechazos.
+- **Recuperación segura sin exponer identidad**:
+  - `POST /api/auth/recovery` (con límite propio de 2 solicitudes cada 15 minutos) dispara el enlace de restablecimiento de Supabase Auth únicamente hacia `DEBT_SLAYER_OWNER_EMAIL` del lado servidor, sin pedir ni revelar jamás el correo en la UI.
+- **Cobertura RLS total en `001_harden_rls_and_migrate_owner.sql`**:
+  - Actualizada para preservar `bank_balance_usd`, `cash_balance_usd`, `bank_balance_ars`, `cash_balance_ars` y `usd_ars_rate` en `profiles`, migrar y proteger las **11 tablas** (`profiles`, `assets`, `debts`, `physical_stats`, `transactions`, `financial_snapshots`, `income_sources`, `user_projects`, `expense_templates`, `custom_habits`, `user_jobs`) y revocar `EXECUTE` de `anon`/`PUBLIC` en todas las RPCs `mvp_*`.
+
+### 7.2 Cómo configurar tu código secreto personal (sin compartir secretos con el agente)
+
+1. En **Supabase Dashboard → Authentication → Providers → Email**, asegurarse de tener **deshabilitado** *Allow new users to sign up* (registros públicos cerrados).
+2. En **Supabase Dashboard → Authentication → Users → Add user**, crear tu cuenta privada ingresando:
+   - Tu correo personal privado.
+   - En el campo **Password**, ingresar directamente tu **código secreto personal** (puede contener letras, números, **espacios** y símbolos; Supabase lo guarda hasheado con bcrypt del lado servidor).
+   - Copiar el UUID (`<OWNER_AUTH_UID>`) generado para ese usuario.
+3. En **Supabase SQL Editor**, luego de respaldar la base y aplicar `005`, editar `v_owner_id` en `supabase/proposals/001_harden_rls_and_migrate_owner.sql` con `<OWNER_AUTH_UID>` y ejecutarla.
+4. En **Vercel → Settings → Environment Variables** (solo en entorno **Production**):
+   - Agregar `DEBT_SLAYER_OWNER_EMAIL` (sin prefijo `NEXT_PUBLIC_`, marcada como **Sensitive**) con tu correo privado de Supabase Auth.
+   - Cambiar `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH` a `true`.
+5. Redesplegar Producción en Vercel. A partir de ese instante:
+   - La app abre directamente en la terminal de acceso restringido.
+   - Solo tu código secreto personal desbloquea el tablero y habilita las lecturas/escrituras protegidas por RLS.
+   - La advertencia temporal de entorno no privado desaparece automáticamente al quedar activa la autenticación estricta.
