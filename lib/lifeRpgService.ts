@@ -1,12 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { isStrictSupabaseAuthEnabled, validateOwnerSession } from '@/lib/authGuard'
+import { isStrictSupabaseAuthEnabled } from '@/lib/authGuard'
 import {
+  clearInMemoryAccessSession,
+  getInMemoryAccessSession,
   getSupabaseClient,
-  hydrateBrowserSupabaseSession,
+  isAccessSessionFresh,
   isIsolatedPreviewMode,
+  refreshAccessTokenFromServer,
+  setInMemoryAccessSession,
 } from '@/utils/supabase/client'
 
-export { hydrateBrowserSupabaseSession }
+export { clearInMemoryAccessSession, setInMemoryAccessSession }
 import type {
   AssetRow,
   CurrencyCode,
@@ -53,59 +57,19 @@ export class AuthSessionExpiredError extends Error {
 
 export function isAuthSessionExpiredError(err: unknown): boolean {
   if (err instanceof AuthSessionExpiredError) return true
+  if (err instanceof Error && err.message === 'AUTH_SESSION_EXPIRED') return true
   if (typeof err === 'object' && err !== null && 'code' in err) {
     return (err as { code?: unknown }).code === 'AUTH_SESSION_EXPIRED'
   }
   return false
 }
 
-const SESSION_REFRESH_BUFFER_SECONDS = 120
-let inFlightSessionRefresh: Promise<string | null> | null = null
-
-async function refreshStrictSessionFromServer(client: SupabaseClient): Promise<string | null> {
-  if (typeof fetch !== 'function') return null
-  if (inFlightSessionRefresh) return inFlightSessionRefresh
-
-  inFlightSessionRefresh = (async () => {
-    try {
-      const res = await fetch('/api/auth/session', {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-      })
-      if (!res.ok) return null
-      const json = (await res.json().catch(() => ({}))) as {
-        authenticated?: boolean
-        userId?: string
-        accessToken?: string
-        refreshToken?: string
-      }
-      if (!json.authenticated || !json.accessToken || !json.refreshToken) {
-        return null
-      }
-      const { data, error } = await client.auth.setSession({
-        access_token: json.accessToken,
-        refresh_token: json.refreshToken,
-      })
-      if (error || !data.user) return null
-      const check = validateOwnerSession(data.user, { isSandbox: false })
-      return check.authorized ? check.userId : null
-    } catch {
-      return null
-    } finally {
-      inFlightSessionRefresh = null
-    }
-  })()
-
-  return inFlightSessionRefresh
-}
-
 /**
  * Devuelve un cliente Supabase autorizado para producción.
  * - En Preview/Sandbox devuelve `null` (bloqueo total de escrituras/lecturas a producción).
  * - Cuando `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`, garantiza que TODA operación financiera
- *   ejecute con un JWT vigente del propietario autenticado (`auth.uid()` + `debt_slayer_owner`),
- *   renovándolo automáticamente vía `/api/auth/session` (cookie HttpOnly) si está por vencer,
+ *   ejecute con un JWT vigente en memoria del propietario autenticado (`auth.uid()` + `debt_slayer_owner`),
+ *   renovándolo automáticamente vía `/api/auth/session` (cookie HttpOnly, sin exponer refreshToken)
  *   o lanzando `AuthSessionExpiredError` si la sesión fue revocada. Jamás cae en `anon`.
  */
 export async function getAuthorizedProductionClient(): Promise<SupabaseClient | null> {
@@ -117,29 +81,17 @@ export async function getAuthorizedProductionClient(): Promise<SupabaseClient | 
     return supabaseClient
   }
 
-  const {
-    data: { session },
-  } = await supabaseClient.auth.getSession()
-
-  const nowSeconds = Math.floor(Date.now() / 1000)
-  const expiresAt = session?.expires_at ?? 0
-  const hasFreshToken =
-    Boolean(session?.access_token) &&
-    (expiresAt === 0 || expiresAt - nowSeconds > SESSION_REFRESH_BUFFER_SECONDS)
-
-  if (hasFreshToken && session?.user) {
-    const check = validateOwnerSession(session.user, { isSandbox: false })
-    if (check.authorized) {
-      return supabaseClient
-    }
-  }
-
-  const refreshedOwnerId = await refreshStrictSessionFromServer(supabaseClient)
-  if (refreshedOwnerId) {
+  const currentSession = getInMemoryAccessSession()
+  if (isAccessSessionFresh(currentSession)) {
     return supabaseClient
   }
 
-  await supabaseClient.auth.signOut().catch(() => {})
+  const refreshed = await refreshAccessTokenFromServer()
+  if (refreshed?.accessToken) {
+    return supabaseClient
+  }
+
+  clearInMemoryAccessSession(true)
   throw new AuthSessionExpiredError()
 }
 

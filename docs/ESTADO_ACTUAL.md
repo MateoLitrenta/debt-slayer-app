@@ -104,16 +104,18 @@
 
 ---
 
-## 5. Iteración Debt Slayer V1.2 (`antigravity/debt-slayer-v1.2` — Lista para revisión en Draft PR / Preview)
+## 5. Iteración Debt Slayer V1.2 (`antigravity/debt-slayer-v1.2` — Endurecimiento de seguridad completo, pausa coordinada antes de `005`/`001` y merge a `main`)
 
-> **Estado de producción:** Intacta (`main` en `a192f642cdad780b89a7dcbfe476dae0c913cc61`). No se ejecutaron migraciones remotas (`005` ni `001`), no se modificaron datos reales ni se realizó merge a `main`.
+> **Estado de producción:** Intacta (`main` en `a192f642cdad780b89a7dcbfe476dae0c913cc61`; migraciones aplicadas: `002a`, `003`, `004`). Respaldo fresco pre-`005` verificado (`backup_vgrlkblhxpzhsgscquuo_pre_005_v12.json`, SHA-256 `4762ea171d617036e6ae2b0a7beb5eddcd074f4a8980969ffa085628f8b9b2d5`). Pendiente únicamente carga de variables privadas en Vercel Production + ejecución de `005` y `001` en Supabase SQL Editor (por auto-cancelación de DDL del cliente MCP y ausencia de CLI/MCP de Vercel) antes del merge final a `main`.
 
-### Mejoras implementadas (4 bloques independientes)
+### Mejoras implementadas y endurecimiento final (4 bloques + seguridad estricta)
 
-1. **Bloque A — Terminal de Acceso Privado de Ciencia Ficción + Seguridad Real**:
-   - `components/SecretAccessTerminal.tsx` (pantalla completa dark cyberpunk con scanlines, partículas sutiles, neones dinámicos cian/rojo/verde, referencias de Buenos Aires, cursor parpadeante, campo único libre enmascarado sin usuario/correo/pistas/longitud y soporte `prefers-reduced-motion`).
-   - Autenticación real exclusivamente en servidor (`lib/serverAuth.ts`, `app/api/auth/terminal`, `app/api/auth/session`, `app/api/auth/logout`, `app/api/auth/recovery`, `middleware.ts`): valida el código exacto incluyendo espacios contra Supabase Auth usando `DEBT_SLAYER_OWNER_EMAIL` (solo servidor), emite cookies `HttpOnly; SameSite=Lax; Secure`, aplica rate limiting/bloqueo temporal contra fuerza bruta y deshabilita `persistSession` en `localStorage` cuando `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`.
-   - `supabase/proposals/001_harden_rls_and_migrate_owner.sql` actualizada para preservar las columnas ARS/USD en `profiles`, migrar y endurecer RLS en las **11 tablas** y revocar `anon` en todas las RPCs `mvp_*`.
+1. **Bloque A — Terminal de Acceso Privado de Ciencia Ficción + Seguridad Estricta**:
+   - `components/SecretAccessTerminal.tsx`: pantalla completa dark cyberpunk aprobada en Preview (sin cambios visuales en esta fase).
+   - **Rate limiter persistente fail-closed (`lib/serverAuth.ts` + `005`)**: en producción estricta (`NODE_ENV=production` + `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`) exige backend persistente (`public.auth_rate_limits` vía `SUPABASE_SERVICE_ROLE_KEY` o Upstash Redis). Si falta o falla devuelve **HTTP `503`** sin fallback silencioso a `Map`. Reserva atómica `ds_auth_rate_limit_consume` (`SELECT ... FOR UPDATE`) previa a verificar credenciales, confiando en Vercel solo en `x-vercel-forwarded-for` / `x-real-ip` con hash **HMAC-SHA256**.
+   - **Protección de `refreshToken` y tokens en navegador (`app/api/auth/*` + `utils/supabase/client.ts`)**: `POST /api/auth/terminal` y `GET /api/auth/session` **nunca** devuelven `refreshToken` en JSON (reside exclusivamente en cookie `HttpOnly; Secure; SameSite=Lax`). El cliente Supabase estricto usa callback nativo `accessToken: async () => ...` con JWT de corta duración únicamente en memoria JS, `exp` decodificado real, `Cache-Control: no-store`, validación CSRF/Origin (`403`) y coordinación multi-pestaña (`navigator.locks` + `BroadcastChannel`).
+   - `supabase/proposals/001_harden_rls_and_migrate_owner.sql`: configurada con el `OWNER_AUTH_UID` real verificado (`e144f7c7-b292-4579-9afb-7c8a633ba44a`), bloqueos de tabla, guardias transaccionales (`auth.users`, `email_confirmed_at IS NOT NULL`, sumas y conteos exactos), preservación de columnas ARS/USD, cobertura de las **11 tablas** + `auth_rate_limits` y revocación de `anon` en todas las RPCs `mvp_*`.
+   - **Validaciones ejecutadas**: `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores), `npm test` (**26/26** en verde), `npm run build` OK, auditoría de bundle `.next/static/` (cero secretos) y prueba E2E aislada con `PGlite` + Next.js producción (respaldo real + `005` + `001` sin modificar, CSRF `403`, falla de backend `503`, ráfaga concurrente de 10 requests limitada a 5 intentos en Auth, cero `refreshToken` en JSON, operaciones PostgREST/RPC autenticadas vía `accessToken`, rotación, logout, recuperación y bloqueo a `anon`/cuenta ajena).
 2. **Bloque B — Orden Manual y Prioridad de Deudas**:
    - Eliminado el ordenamiento automático por `total_amount`.
    - `components/DebtCard.tsx` + `lib/rpgLogic.ts`: drag-and-drop con indicador visual, botones ↑/↓, accesibilidad por teclado, posición `#1` destacada sutilmente, nuevas deudas al final, deudas saldadas separadas abajo y persistencia atómica vía `mvp_reorder_debts` sin alterar saldos, patrimonio ni experiencia.

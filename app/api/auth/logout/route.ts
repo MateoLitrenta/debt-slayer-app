@@ -5,6 +5,7 @@ import {
   REFRESH_COOKIE_NAME,
   buildAuthCookieOptions,
   createEphemeralServerSupabaseClient,
+  isAllowedAuthOrigin,
 } from '@/lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
@@ -14,7 +15,11 @@ const NO_STORE_HEADERS = {
   Pragma: 'no-cache',
 }
 
-export async function POST() {
+export async function POST(request: Request) {
+  if (!isAllowedAuthOrigin(request)) {
+    return NextResponse.json({ ok: false }, { status: 403, headers: NO_STORE_HEADERS })
+  }
+
   const cookieStore = await cookies()
   const accessToken = cookieStore.get(ACCESS_COOKIE_NAME)?.value
   const refreshToken = cookieStore.get(REFRESH_COOKIE_NAME)?.value

@@ -4,9 +4,9 @@ Documento operativo para aplicar las mejoras de **Debt Slayer V1.2** preservando
 
 ---
 
-## 1. Auditoría de producción realizada (solo lectura — respaldo `2026-12-03T04:23:26Z`)
+## 1. Auditoría de producción realizada (solo lectura — respaldo actualizado `2026-12-03T05:03:12Z`)
 
-Respaldo completo y recuperable exportado fuera del repositorio (`backup_vgrlkblhxpzhsgscquuo_pre_v12.json`) cubriendo las 10 tablas actuales de `vgrlkblhxpzhsgscquuo`:
+Respaldo completo y recuperable exportado fuera del repositorio (`backup_vgrlkblhxpzhsgscquuo_pre_005_v12.json`, SHA-256 `4762ea171d617036e6ae2b0a7beb5eddcd074f4a8980969ffa085628f8b9b2d5`) cubriendo las 10 tablas actuales de `vgrlkblhxpzhsgscquuo`, con verificación de restauración y ejecución íntegra de `005` + `001` en PostgreSQL aislado (`PGlite`):
 
 | Tabla | Cantidad de filas | Detalle auditado |
 | --- | :---: | --- |
@@ -37,16 +37,17 @@ Respaldo completo y recuperable exportado fuera del repositorio (`backup_vgrlkbl
    - Agrega `profiles.bank_balance_ars` (`NULL`), `profiles.cash_balance_ars` (`NULL`) y `financial_snapshots.liquidity_ars` (`0`).
    - Crea `public.user_jobs` con RLS estricta exclusiva para el propietario autenticado (**sin políticas `anon`**) y agrega `transactions.job_id` (`ON DELETE SET NULL`).
    - Crea las RPCs atómicas e idempotentes v2 (`SECURITY INVOKER`) con ejecución exclusiva para `authenticated`.
-3. **Crear cuenta privada del propietario en Supabase Auth** (sin compartir contraseñas con ningún agente):
-   - Deshabilitar *Allow new users to sign up* en Supabase Auth → Email.
-   - Crear el usuario único del propietario en Authentication → Users usando su **código secreto personal** como contraseña (admite espacios, letras, números y símbolos).
-   - Copiar el `<OWNER_AUTH_UID>`.
-4. **Aplicar `supabase/proposals/001_harden_rls_and_migrate_owner.sql`** (editando `v_owner_id` con `<OWNER_AUTH_UID>`):
-   - Migra el perfil (conservando `bank_balance_usd`, `cash_balance_usd`, `bank_balance_ars`, `cash_balance_ars` y `usd_ars_rate`), las 7 deudas, los 2 proyectos, las 8 transacciones y el snapshot al `<OWNER_AUTH_UID>`.
-   - Revoca `anon` sobre las **11 tablas** y sobre todas las RPCs `mvp_*`, elimina las políticas vulnerables `*_chicha_personal_access` y activa RLS estricta (`auth.uid()` + `app_metadata.debt_slayer_owner = true`).
-5. **Configurar variables en Vercel (solo entorno Production)** y redesplegar tras merge de `main`:
-   - `DEBT_SLAYER_OWNER_EMAIL` (solo servidor, **sin** prefijo `NEXT_PUBLIC_`, marcada como Sensitive).
+3. **Usuario privado del propietario ya verificado en Supabase Auth**:
+   - `OWNER_AUTH_UID`: `e144f7c7-b292-4579-9afb-7c8a633ba44a` (único usuario en `auth.users`, `email_confirmed_at` confirmado).
+   - Confirmar en Supabase Dashboard → Authentication que estén deshabilitados *Allow new users to sign up* y *Allow anonymous sign-ins*, activada *Leaked Password Protection*, y configurados `Site URL` = `https://debt-slayer-app.vercel.app` y `Redirect URLs` = `https://debt-slayer-app.vercel.app/**`.
+4. **Configurar variables en Vercel (EXCLUSIVAMENTE entorno Production — antes de ejecutar `001` y hacer merge)**:
+   - `DEBT_SLAYER_OWNER_EMAIL` (solo servidor, **sin** prefijo `NEXT_PUBLIC_`, marcada como **Sensitive**).
+   - `SUPABASE_SERVICE_ROLE_KEY` (solo servidor, **sin** prefijo `NEXT_PUBLIC_`, marcada como **Sensitive**; obligatoria para el rate limiter persistente fail-closed).
    - `NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`.
+5. **Aplicar `supabase/proposals/001_harden_rls_and_migrate_owner.sql`** (ya configurada con `e144f7c7-b292-4579-9afb-7c8a633ba44a` y validada sin modificaciones en `PGlite`):
+   - Migra el perfil (conservando `bank_balance_usd`, `cash_balance_usd`, `bank_balance_ars`, `cash_balance_ars`, `usd_ars_rate` y `400 XP`), las 7 deudas, el activo, los 2 proyectos, las 11 transacciones, el snapshot y `physical_stats` al `OWNER_AUTH_UID`.
+   - Revoca `anon` sobre las **11 tablas** financieras, `auth_rate_limits` y todas las RPCs `mvp_*`, elimina las políticas vulnerables `*_chicha_personal_access` y activa RLS estricta (`auth.uid()` + `app_metadata.debt_slayer_owner = true`).
+6. **Merge de `antigravity/debt-slayer-v1.2` a `main`** y verificación en vivo en `https://debt-slayer-app.vercel.app/`.
 
 ---
 

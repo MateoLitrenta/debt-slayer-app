@@ -36,9 +36,9 @@ import type { ChichaState } from '@/components/chicha/types'
 import {
   canPersistFinancialChange,
   isStrictSupabaseAuthEnabled,
-  validateOwnerSession,
 } from '@/lib/authGuard'
 import {
+  clearInMemoryAccessSession,
   createClientTxId,
   deleteAssetRow,
   deleteCustomHabitRow,
@@ -47,7 +47,6 @@ import {
   deleteUserJobRow,
   deleteUserProjectRow,
   fetchSupabaseDashboard,
-  hydrateBrowserSupabaseSession,
   insertCustomHabitRow,
   insertExpenseTemplateRow,
   insertIncomeSourceRow,
@@ -62,6 +61,7 @@ import {
   persistExpenseAtomic,
   persistIncomeAtomic,
   persistInitialBalancesAtomic,
+  setInMemoryAccessSession,
   syncProfileProgress,
   updateAssetRow,
   updateCustomHabitRow,
@@ -116,6 +116,8 @@ import {
   getSupabaseClient,
   isIsolatedPreviewMode,
   isSupabaseConfigured,
+  refreshAccessTokenFromServer,
+  subscribeAuthSync,
 } from '@/utils/supabase/client'
 
 const LEGACY_FALLBACK_USER_ID = DEMO_USER_ID
@@ -296,7 +298,7 @@ export default function LifeRpgDashboard() {
             return
           }
 
-          // Verificar sesión real del lado servidor mediante cookie HttpOnly (jamás localStorage)
+          // Verificar sesión real del lado servidor mediante cookie HttpOnly (sin refreshToken en navegador)
           let verifiedUserId: string | null = null
           try {
             const sessionRes = await fetch('/api/auth/session', {
@@ -308,7 +310,7 @@ export default function LifeRpgDashboard() {
               authenticated?: boolean
               userId?: string
               accessToken?: string
-              refreshToken?: string
+              expiresAt?: number
               reason?: 'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden'
             }
 
@@ -316,26 +318,27 @@ export default function LifeRpgDashboard() {
               sessionRes.ok &&
               sessionJson.authenticated &&
               sessionJson.userId &&
-              sessionJson.accessToken &&
-              sessionJson.refreshToken
+              sessionJson.accessToken
             ) {
-              const { data: setSessionData, error: setSessionError } =
-                await client.auth.setSession({
-                  access_token: sessionJson.accessToken,
-                  refresh_token: sessionJson.refreshToken,
-                })
-              if (!setSessionError) {
-                const check = validateOwnerSession(setSessionData.user, { isSandbox: isolated })
-                if (check.authorized && check.userId) {
-                  verifiedUserId = check.userId
-                } else if (active && check.reason !== 'sandbox_isolated' && check.reason !== 'ok') {
-                  setAuthenticatedOwnerId(null)
-                  setDbConnected(false)
-                  setAuthBlockReason(check.reason)
-                  return
-                }
+              const hydrated = setInMemoryAccessSession(
+                {
+                  userId: sessionJson.userId,
+                  accessToken: sessionJson.accessToken,
+                  expiresAt: sessionJson.expiresAt,
+                },
+                { broadcast: false },
+              )
+              if (hydrated.authorized && hydrated.userId) {
+                verifiedUserId = hydrated.userId
+              } else if (active) {
+                clearInMemoryAccessSession(false)
+                setAuthenticatedOwnerId(null)
+                setDbConnected(false)
+                setAuthBlockReason('not_owner')
+                return
               }
             } else if (active) {
+              clearInMemoryAccessSession(false)
               setAuthenticatedOwnerId(null)
               setDbConnected(false)
               setAuthBlockReason(sessionJson.reason ?? 'unauthenticated')
@@ -343,6 +346,7 @@ export default function LifeRpgDashboard() {
             }
           } catch {
             if (active) {
+              clearInMemoryAccessSession(false)
               setAuthenticatedOwnerId(null)
               setDbConnected(false)
               setAuthBlockReason('unauthenticated')
@@ -398,16 +402,21 @@ export default function LifeRpgDashboard() {
 
     hydrateChicha()
 
-    const authSubscription =
-      strictAuthEnabled && client
-        ? client.auth.onAuthStateChange(() => {
-            if (active) setAuthRefreshNonce((n) => n + 1)
-          }).data.subscription
-        : null
+    const unsubscribeSync = strictAuthEnabled
+      ? subscribeAuthSync((event) => {
+          if (!active) return
+          if (event.type === 'LOGGED_OUT') {
+            setData(createEmptyDashboardSnapshot())
+            setAuthenticatedOwnerId(null)
+            setDbConnected(false)
+            setAuthBlockReason('unauthenticated')
+          }
+        })
+      : null
 
     return () => {
       active = false
-      authSubscription?.unsubscribe()
+      unsubscribeSync?.()
     }
   }, [strictAuthEnabled, authRefreshNonce])
 
@@ -491,12 +500,14 @@ export default function LifeRpgDashboard() {
   })
 
   const handleTerminalAccessGranted = useCallback(async (tokens?: TerminalSessionTokens) => {
-    if (tokens?.accessToken && tokens?.refreshToken) {
-      const hydrated = await hydrateBrowserSupabaseSession({
+    if (tokens?.userId && tokens?.accessToken) {
+      const hydrated = setInMemoryAccessSession({
+        userId: tokens.userId,
         accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
+        expiresAt: tokens.expiresAt,
       })
       if (!hydrated.authorized || !hydrated.userId) {
+        clearInMemoryAccessSession(false)
         setAuthenticatedOwnerId(null)
         setDbConnected(false)
         setAuthBlockReason('unauthenticated')
@@ -510,39 +521,19 @@ export default function LifeRpgDashboard() {
     setAuthRefreshNonce((n) => n + 1)
   }, [])
 
-  // Mantener vigente el JWT en memoria y bloquear inmediatamente si la sesión fue revocada
+  // Mantener vigente el JWT en memoria (coordinado multi-pestaña) y bloquear al instante si se revocó
   useEffect(() => {
     if (!strictAuthEnabled || isSandbox || !authenticatedOwnerId) return
     let active = true
 
     const revalidateSession = async () => {
-      try {
-        const res = await fetch('/api/auth/session', {
-          method: 'GET',
-          credentials: 'same-origin',
-          cache: 'no-store',
-        })
-        if (!active) return
-        if (!res.ok) {
-          setData(createEmptyDashboardSnapshot())
-          setAuthenticatedOwnerId(null)
-          setDbConnected(false)
-          setAuthBlockReason('unauthenticated')
-          return
-        }
-        const json = (await res.json().catch(() => ({}))) as {
-          authenticated?: boolean
-          accessToken?: string
-          refreshToken?: string
-        }
-        if (json.authenticated && json.accessToken && json.refreshToken) {
-          await hydrateBrowserSupabaseSession({
-            accessToken: json.accessToken,
-            refreshToken: json.refreshToken,
-          })
-        }
-      } catch {
-        // Error transitorio de red: la próxima operación validará nuevamente antes de escribir
+      const refreshed = await refreshAccessTokenFromServer()
+      if (!active) return
+      if (!refreshed) {
+        setData(createEmptyDashboardSnapshot())
+        setAuthenticatedOwnerId(null)
+        setDbConnected(false)
+        setAuthBlockReason('unauthenticated')
       }
     }
 
@@ -574,9 +565,12 @@ export default function LifeRpgDashboard() {
     } catch {
       // Continuar limpieza local de memoria aunque la red falle
     }
-    const client = getSupabaseClient()
-    if (client) {
-      await client.auth.signOut().catch(() => {})
+    clearInMemoryAccessSession(true)
+    if (!strictAuthEnabled) {
+      const client = getSupabaseClient()
+      if (client) {
+        await client.auth.signOut().catch(() => {})
+      }
     }
     setData(createEmptyDashboardSnapshot())
     setAuthenticatedOwnerId(null)

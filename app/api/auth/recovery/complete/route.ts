@@ -3,11 +3,11 @@ import {
   ACCESS_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
   buildAuthCookieOptions,
-  checkRecoveryRateLimitPersistent,
   completeOwnerRecoveryServer,
+  consumeRecoveryRateLimitPersistent,
   enforceMinimumFailureDelay,
   extractClientIp,
-  recordRecoveryAttemptPersistent,
+  isAllowedAuthOrigin,
 } from '@/lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
@@ -23,8 +23,21 @@ const NO_STORE_HEADERS = {
  */
 export async function POST(request: Request) {
   const startedAt = Date.now()
+
+  if (!isAllowedAuthOrigin(request)) {
+    return NextResponse.json({ ok: false }, { status: 403, headers: NO_STORE_HEADERS })
+  }
+
   const clientIp = extractClientIp(request.headers)
-  const limit = await checkRecoveryRateLimitPersistent(clientIp)
+  const limit = await consumeRecoveryRateLimitPersistent(clientIp)
+
+  if (limit.unavailable) {
+    await enforceMinimumFailureDelay(startedAt)
+    return NextResponse.json(
+      { ok: false, unavailable: true },
+      { status: 503, headers: NO_STORE_HEADERS },
+    )
+  }
 
   if (!limit.allowed) {
     await enforceMinimumFailureDelay(startedAt)
@@ -54,7 +67,6 @@ export async function POST(request: Request) {
     // Conservar exactamente todos los caracteres incluyendo espacios
     if (typeof body?.newCode === 'string') newCode = body.newCode
   } catch {
-    await recordRecoveryAttemptPersistent(clientIp)
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json({ ok: false }, { status: 400, headers: NO_STORE_HEADERS })
   }
@@ -66,7 +78,6 @@ export async function POST(request: Request) {
   })
 
   if (!result.ok) {
-    await recordRecoveryAttemptPersistent(clientIp)
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json({ ok: false }, { status: result.status, headers: NO_STORE_HEADERS })
   }

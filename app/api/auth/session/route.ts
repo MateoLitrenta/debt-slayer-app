@@ -4,6 +4,7 @@ import {
   ACCESS_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
   buildAuthCookieOptions,
+  isAllowedAuthOrigin,
   verifyOrRefreshServerSession,
 } from '@/lib/serverAuth'
 
@@ -14,7 +15,14 @@ const NO_STORE_HEADERS = {
   Pragma: 'no-cache',
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  if (!isAllowedAuthOrigin(request)) {
+    return NextResponse.json(
+      { authenticated: false, reason: 'unauthenticated' },
+      { status: 403, headers: NO_STORE_HEADERS },
+    )
+  }
+
   const cookieStore = await cookies()
   const accessToken = cookieStore.get(ACCESS_COOKIE_NAME)?.value
   const refreshToken = cookieStore.get(REFRESH_COOKIE_NAME)?.value
@@ -38,12 +46,12 @@ export async function GET() {
     return response
   }
 
+  // NUNCA devolver refreshToken en JSON: permanece exclusivamente en cookie HttpOnly
   const response = NextResponse.json(
     {
       authenticated: true,
       userId: verified.userId,
       accessToken: verified.accessToken,
-      refreshToken: verified.refreshToken,
       expiresAt: verified.expiresAt,
     },
     { status: 200, headers: NO_STORE_HEADERS },

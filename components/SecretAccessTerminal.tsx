@@ -19,7 +19,7 @@ export type TerminalAuthStatus = 'idle' | 'verifying' | 'granted' | 'denied' | '
 export interface TerminalSessionTokens {
   userId: string
   accessToken: string
-  refreshToken: string
+  expiresAt?: number
 }
 
 interface SecretAccessTerminalProps {
@@ -172,14 +172,14 @@ export default function SecretAccessTerminal({
         unavailable?: boolean
         userId?: string
         accessToken?: string
-        refreshToken?: string
+        expiresAt?: number
       }
 
-      if (res.ok && payload.granted && payload.userId && payload.accessToken && payload.refreshToken) {
+      if (res.ok && payload.granted && payload.userId && payload.accessToken) {
         triggerGranted({
           userId: payload.userId,
           accessToken: payload.accessToken,
-          refreshToken: payload.refreshToken,
+          expiresAt: payload.expiresAt,
         })
         return
       }

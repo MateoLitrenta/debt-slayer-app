@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server'
 import {
-  checkRecoveryRateLimitPersistent,
+  consumeRecoveryRateLimitPersistent,
   createEphemeralServerSupabaseClient,
   enforceMinimumFailureDelay,
   extractClientIp,
   getServerSupabaseConfig,
-  recordRecoveryAttemptPersistent,
+  isAllowedAuthOrigin,
 } from '@/lib/serverAuth'
 
 export const dynamic = 'force-dynamic'
@@ -21,8 +21,21 @@ const NO_STORE_HEADERS = {
  */
 export async function POST(request: Request) {
   const startedAt = Date.now()
+
+  if (!isAllowedAuthOrigin(request)) {
+    return NextResponse.json({ ok: false }, { status: 403, headers: NO_STORE_HEADERS })
+  }
+
   const clientIp = extractClientIp(request.headers)
-  const limit = await checkRecoveryRateLimitPersistent(clientIp)
+  const limit = await consumeRecoveryRateLimitPersistent(clientIp)
+
+  if (limit.unavailable) {
+    await enforceMinimumFailureDelay(startedAt)
+    return NextResponse.json(
+      { ok: false, unavailable: true },
+      { status: 503, headers: NO_STORE_HEADERS },
+    )
+  }
 
   if (!limit.allowed) {
     await enforceMinimumFailureDelay(startedAt)
@@ -37,8 +50,6 @@ export async function POST(request: Request) {
       },
     )
   }
-
-  await recordRecoveryAttemptPersistent(clientIp)
 
   const config = getServerSupabaseConfig()
   const client = createEphemeralServerSupabaseClient()

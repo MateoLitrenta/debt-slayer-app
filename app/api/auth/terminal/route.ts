@@ -4,10 +4,10 @@ import {
   REFRESH_COOKIE_NAME,
   authenticateTerminalCodeServer,
   buildAuthCookieOptions,
-  checkTerminalRateLimitPersistent,
+  consumeTerminalRateLimitPersistent,
   enforceMinimumFailureDelay,
   extractClientIp,
-  recordTerminalFailurePersistent,
+  isAllowedAuthOrigin,
   resetTerminalRateLimitPersistent,
 } from '@/lib/serverAuth'
 
@@ -20,9 +20,23 @@ const NO_STORE_HEADERS = {
 
 export async function POST(request: Request) {
   const startedAt = Date.now()
+
+  if (!isAllowedAuthOrigin(request)) {
+    return NextResponse.json({ granted: false }, { status: 403, headers: NO_STORE_HEADERS })
+  }
+
   const clientIp = extractClientIp(request.headers)
 
-  const rateCheck = await checkTerminalRateLimitPersistent(clientIp)
+  // Reserva atómica previa a cualquier validación de credenciales (fail-closed en producción estricta)
+  const rateCheck = await consumeTerminalRateLimitPersistent(clientIp)
+  if (rateCheck.unavailable) {
+    await enforceMinimumFailureDelay(startedAt)
+    return NextResponse.json(
+      { granted: false, unavailable: true },
+      { status: 503, headers: NO_STORE_HEADERS },
+    )
+  }
+
   if (!rateCheck.allowed) {
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json(
@@ -49,25 +63,35 @@ export async function POST(request: Request) {
       rawCode = body.code
     }
   } catch {
-    await recordTerminalFailurePersistent(clientIp)
-    await enforceMinimumFailureDelay(startedAt)
-    return NextResponse.json({ granted: false }, { status: 400, headers: NO_STORE_HEADERS })
-  }
-
-  if (rawCode.length === 0) {
-    const afterFail = await recordTerminalFailurePersistent(clientIp)
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json(
       {
         granted: false,
-        rateLimited: !afterFail.allowed,
-        retryAfterSeconds: afterFail.retryAfterSeconds || undefined,
+        rateLimited: Boolean(rateCheck.lockedNow),
+        retryAfterSeconds: rateCheck.lockedNow ? rateCheck.retryAfterSeconds : undefined,
       },
       {
-        status: afterFail.allowed ? 401 : 429,
-        headers: afterFail.allowed
-          ? NO_STORE_HEADERS
-          : { ...NO_STORE_HEADERS, 'Retry-After': String(afterFail.retryAfterSeconds) },
+        status: rateCheck.lockedNow ? 429 : 400,
+        headers: rateCheck.lockedNow
+          ? { ...NO_STORE_HEADERS, 'Retry-After': String(rateCheck.retryAfterSeconds) }
+          : NO_STORE_HEADERS,
+      },
+    )
+  }
+
+  if (rawCode.length === 0) {
+    await enforceMinimumFailureDelay(startedAt)
+    return NextResponse.json(
+      {
+        granted: false,
+        rateLimited: Boolean(rateCheck.lockedNow),
+        retryAfterSeconds: rateCheck.lockedNow ? rateCheck.retryAfterSeconds : undefined,
+      },
+      {
+        status: rateCheck.lockedNow ? 429 : 401,
+        headers: rateCheck.lockedNow
+          ? { ...NO_STORE_HEADERS, 'Retry-After': String(rateCheck.retryAfterSeconds) }
+          : NO_STORE_HEADERS,
       },
     )
   }
@@ -83,31 +107,30 @@ export async function POST(request: Request) {
       )
     }
 
-    const afterFail = await recordTerminalFailurePersistent(clientIp)
     await enforceMinimumFailureDelay(startedAt)
     return NextResponse.json(
       {
         granted: false,
-        rateLimited: !afterFail.allowed,
-        retryAfterSeconds: afterFail.retryAfterSeconds || undefined,
+        rateLimited: Boolean(rateCheck.lockedNow),
+        retryAfterSeconds: rateCheck.lockedNow ? rateCheck.retryAfterSeconds : undefined,
       },
       {
-        status: afterFail.allowed ? 401 : 429,
-        headers: afterFail.allowed
-          ? NO_STORE_HEADERS
-          : { ...NO_STORE_HEADERS, 'Retry-After': String(afterFail.retryAfterSeconds) },
+        status: rateCheck.lockedNow ? 429 : 401,
+        headers: rateCheck.lockedNow
+          ? { ...NO_STORE_HEADERS, 'Retry-After': String(rateCheck.retryAfterSeconds) }
+          : NO_STORE_HEADERS,
       },
     )
   }
 
   await resetTerminalRateLimitPersistent(clientIp)
 
+  // NUNCA devolver refreshToken en JSON: vive exclusivamente en cookie HttpOnly
   const response = NextResponse.json(
     {
       granted: true,
       userId: result.userId,
       accessToken: result.accessToken,
-      refreshToken: result.refreshToken,
       expiresAt: result.expiresAt,
     },
     { status: 200, headers: NO_STORE_HEADERS },

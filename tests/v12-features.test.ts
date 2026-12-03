@@ -23,15 +23,24 @@ import {
   AUTH_RATE_LIMIT_MAX_ATTEMPTS,
   buildAuthCookieOptions,
   checkAuthRateLimit,
+  consumeTerminalRateLimitPersistent,
   extractClientIp,
   getActiveRateLimitBackend,
   hashRateLimitBucket,
+  isAllowedAuthOrigin,
+  isStrictProductionRateLimitRequired,
+  parseJwtExpirySeconds,
   recordFailedAuthAttempt,
   resetAuthRateLimit,
 } from '../lib/serverAuth.ts'
+import {
+  clearInMemoryAccessSession,
+  getInMemoryAccessSession,
+  setInMemoryAccessSession,
+} from '../utils/supabase/client.ts'
 import type { DebtRow, IncomeSourceRow, ProfileRow, TransactionRow, UserJobRow } from '../types/database.ts'
 
-test('V1.2 Bloque A: rate limiting, bloqueo temporal y cookies HttpOnly sin secretos en cliente', () => {
+test('V1.2 Bloque A: rate limiting fail-closed, CSRF/Origin, cookies HttpOnly y cero refreshToken en cliente', async () => {
   const store = new Map()
   const now = 1_700_000_000_000
   const ip = '203.0.113.42'
@@ -51,15 +60,109 @@ test('V1.2 Bloque A: rate limiting, bloqueo temporal y cookies HttpOnly sin secr
   resetAuthRateLimit(ip, store)
   assert.equal(checkAuthRateLimit(ip, { now: now + 8000, store }).allowed, true)
 
-  const headers = new Headers({ 'x-forwarded-for': '198.51.100.10, 10.0.0.1' })
-  assert.equal(extractClientIp(headers), '198.51.100.10')
+  // Cabeceras de IP confiables en Vercel vs desarrollo local
+  const prevVercel = process.env.VERCEL
+  try {
+    process.env.VERCEL = '1'
+    const spoofedHeaders = new Headers({
+      'x-forwarded-for': '1.2.3.4',
+      'x-vercel-forwarded-for': '198.51.100.77, 10.0.0.1',
+    })
+    assert.equal(extractClientIp(spoofedHeaders), '198.51.100.77')
+
+    const onlySpoofed = new Headers({ 'x-forwarded-for': '1.2.3.4' })
+    assert.equal(extractClientIp(onlySpoofed), 'vercel-unknown-ip')
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = prevVercel
+  }
+
+  // Validación Origin / CSRF
+  const sameOriginReq = new Request('https://debt-slayer-app.vercel.app/api/auth/terminal', {
+    method: 'POST',
+    headers: {
+      host: 'debt-slayer-app.vercel.app',
+      origin: 'https://debt-slayer-app.vercel.app',
+      'sec-fetch-site': 'same-origin',
+    },
+  })
+  assert.equal(isAllowedAuthOrigin(sameOriginReq), true)
+
+  const crossOriginReq = new Request('https://debt-slayer-app.vercel.app/api/auth/terminal', {
+    method: 'POST',
+    headers: {
+      host: 'debt-slayer-app.vercel.app',
+      origin: 'https://evil.example',
+      'sec-fetch-site': 'cross-site',
+    },
+  })
+  assert.equal(isAllowedAuthOrigin(crossOriginReq), false)
+
+  // Fail-closed en producción estricta si falta backend persistente (NO cae en Map local)
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH: process.env.NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
+    UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
+    DEBT_SLAYER_ALLOW_MEMORY_RATE_LIMIT_FOR_TEST:
+      process.env.DEBT_SLAYER_ALLOW_MEMORY_RATE_LIMIT_FOR_TEST,
+  }
+  try {
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    process.env.NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH = 'true'
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY
+    delete process.env.UPSTASH_REDIS_REST_URL
+    delete process.env.UPSTASH_REDIS_REST_TOKEN
+    delete process.env.DEBT_SLAYER_ALLOW_MEMORY_RATE_LIMIT_FOR_TEST
+
+    assert.equal(isStrictProductionRateLimitRequired(), true)
+    const failClosed = await consumeTerminalRateLimitPersistent('203.0.113.99')
+    assert.equal(failClosed.allowed, false)
+    assert.equal(failClosed.unavailable, true)
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete (process.env as Record<string, string | undefined>)[k]
+      else (process.env as Record<string, string | undefined>)[k] = v
+    }
+  }
+
+  // Decodificación real de `exp` en JWT y sesión en memoria solo para propietario
+  const futureExp = Math.floor(Date.now() / 1000) + 1800
+  const b64u = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url')
+  const ownerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+    sub: 'e144f7c7-b292-4579-9afb-7c8a633ba44a',
+    exp: futureExp,
+    app_metadata: { debt_slayer_owner: true },
+  })}.sig`
+  assert.equal(parseJwtExpirySeconds(ownerJwt), futureExp)
+
+  const okMem = setInMemoryAccessSession(
+    { userId: 'e144f7c7-b292-4579-9afb-7c8a633ba44a', accessToken: ownerJwt },
+    { broadcast: false },
+  )
+  assert.equal(okMem.authorized, true)
+  assert.equal(getInMemoryAccessSession()?.expiresAt, futureExp)
+
+  const strangerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+    sub: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    exp: futureExp,
+    app_metadata: { debt_slayer_owner: false },
+  })}.sig`
+  const deniedMem = setInMemoryAccessSession(
+    { userId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', accessToken: strangerJwt },
+    { broadcast: false },
+  )
+  assert.equal(deniedMem.authorized, false)
+  assert.equal(getInMemoryAccessSession(), null)
+  clearInMemoryAccessSession(false)
 
   const prodCookie = buildAuthCookieOptions(3600, true)
   assert.equal(prodCookie.httpOnly, true)
   assert.equal(prodCookie.secure, true)
   assert.equal(prodCookie.sameSite, 'lax')
 
-  // Hash determinístico de IP (nunca almacena IP en texto plano) y selector de backend persistente
+  // Hash HMAC determinístico de IP (nunca almacena IP en texto plano)
   const h1 = hashRateLimitBucket('terminal', '203.0.113.42')
   const h2 = hashRateLimitBucket('terminal', '203.0.113.42')
   assert.equal(h1, h2)
@@ -67,6 +170,22 @@ test('V1.2 Bloque A: rate limiting, bloqueo temporal y cookies HttpOnly sin secr
   assert.ok(
     ['upstash_redis', 'supabase_postgres', 'memory_fallback'].includes(getActiveRateLimitBackend()),
   )
+
+  // Verificar que los endpoints JSON jamás devuelven refreshToken al navegador
+  const terminalRouteCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'app/api/auth/terminal/route.ts'),
+    'utf8',
+  )
+  assert.ok(!terminalRouteCode.includes('refreshToken:'))
+  assert.ok(terminalRouteCode.includes('consumeTerminalRateLimitPersistent'))
+  assert.ok(terminalRouteCode.includes('isAllowedAuthOrigin'))
+
+  const sessionRouteCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'app/api/auth/session/route.ts'),
+    'utf8',
+  )
+  assert.ok(!sessionRouteCode.includes('refreshToken:'))
+  assert.ok(sessionRouteCode.includes('isAllowedAuthOrigin'))
 
   // Verificar existencia de recuperación completa y endurecimiento en lifeRpgService
   const recoveryCompleteCode = fs.readFileSync(
@@ -80,10 +199,9 @@ test('V1.2 Bloque A: rate limiting, bloqueo temporal y cookies HttpOnly sin secr
     'utf8',
   )
   assert.ok(serviceCode.includes('AuthSessionExpiredError'))
-  assert.ok(serviceCode.includes('refreshStrictSessionFromServer'))
-  assert.ok(serviceCode.includes('validateOwnerSession'))
+  assert.ok(serviceCode.includes('refreshAccessTokenFromServer'))
 
-  // Verificar ausencia de usuario/email/pistas/PIN en la terminal y persistSession: false en cliente estricto
+  // Verificar ausencia de usuario/email/pistas/PIN en la terminal y uso de accessToken en memoria sin refreshToken
   const terminalCode = fs.readFileSync(
     path.resolve(process.cwd(), 'components/SecretAccessTerminal.tsx'),
     'utf8',
@@ -99,7 +217,11 @@ test('V1.2 Bloque A: rate limiting, bloqueo temporal y cookies HttpOnly sin secr
     path.resolve(process.cwd(), 'utils/supabase/client.ts'),
     'utf8',
   )
-  assert.ok(clientCode.includes('persistSession: false'))
+  assert.ok(clientCode.includes('accessToken: async ()'))
+  assert.ok(clientCode.includes('BroadcastChannel'))
+  assert.ok(clientCode.includes('navigator.locks'))
+  assert.ok(!clientCode.includes('localStorage'))
+  assert.ok(!clientCode.includes('sessionStorage'))
 })
 
 test('V1.2 Bloque B: orden manual de prioridad de deudas sin impacto contable ni orden automático por monto', () => {
@@ -419,6 +541,8 @@ test('V1.2 Bloque D: Trabajos actuales vacío al inicio, antes de Proyectos, est
   assert.ok(sql005.includes('REVOKE ALL ON public.auth_rate_limits FROM PUBLIC, anon, authenticated'))
   assert.ok(sql005.includes('ds_auth_rate_limit_check'))
   assert.ok(sql005.includes('ds_auth_rate_limit_record_failure'))
+  assert.ok(sql005.includes('ds_auth_rate_limit_consume'))
+  assert.ok(sql005.includes('FOR UPDATE'))
   assert.ok(!sql005.includes('TO anon'))
   assert.ok(sql005.includes('ON DELETE SET NULL'))
   assert.ok(sql005.includes('SECURITY INVOKER'))
