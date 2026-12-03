@@ -9,11 +9,14 @@ import type {
   DebtRow,
   ExpensePaymentSource,
   FinancialSnapshotRow,
+  IncomeSourceRow,
+  JobEmploymentType,
   LiquidityAccount,
   ProfileRow,
   ProgressionPoint,
   RecurrenceFrequency,
   TransactionRow,
+  UserJobRow,
 } from '@/types/database'
 
 export const DEMO_USER_ID = '11111111-1111-1111-1111-111111111111'
@@ -867,6 +870,158 @@ export function buildRealProgression(
   return points
 }
 
+export function formatJobTypeLabel(jobType?: JobEmploymentType | null): string {
+  switch (jobType) {
+    case 'dependencia':
+      return 'Relación de dependencia'
+    case 'freelance':
+      return 'Freelance / Independiente'
+    case 'medio_tiempo':
+      return 'Medio tiempo'
+    case 'contrato':
+      return 'Por contrato'
+    default:
+      return 'Otro'
+  }
+}
+
+export function estimateMonthlyJobAmount(
+  expectedSalary: number,
+  frequency: RecurrenceFrequency,
+): number {
+  const safe = Math.max(0, Number(expectedSalary) || 0)
+  if (!Number.isFinite(safe) || safe <= 0) return 0
+  switch (frequency) {
+    case 'mensual':
+      return Math.round(safe * 100) / 100
+    case 'quincenal':
+      return Math.round(safe * 2 * 100) / 100
+    case 'semanal':
+      return Math.round(safe * 4 * 100) / 100
+    case 'bimestral':
+      return Math.round((safe / 2) * 100) / 100
+    case 'anual':
+      return Math.round((safe / 12) * 100) / 100
+    case 'eventual':
+    default:
+      return 0
+  }
+}
+
+export interface UpcomingJobPayDate {
+  jobId: string
+  employer: string
+  roleTitle: string
+  payDay: number
+  daysUntil: number
+  amount: number
+  currency: CurrencyCode
+}
+
+export function computeJobsSummary(jobs: UserJobRow[], referenceDate: Date = new Date()) {
+  const activeJobs = jobs.filter((j) => j.status === 'active')
+  const endedJobs = jobs.filter((j) => j.status === 'ended')
+
+  let monthlyEstimatedArs = 0
+  let monthlyEstimatedUsd = 0
+  let hasArsEstimate = false
+  let hasUsdEstimate = false
+
+  for (const job of activeJobs) {
+    const monthly = estimateMonthlyJobAmount(job.expected_salary, job.frequency)
+    if (job.currency === 'ARS') {
+      if (monthly > 0) hasArsEstimate = true
+      monthlyEstimatedArs += monthly
+    } else {
+      if (monthly > 0) hasUsdEstimate = true
+      monthlyEstimatedUsd += monthly
+    }
+  }
+
+  monthlyEstimatedArs = Math.round(monthlyEstimatedArs * 100) / 100
+  monthlyEstimatedUsd = Math.round(monthlyEstimatedUsd * 100) / 100
+
+  const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
+  const upcomingPayDates: UpcomingJobPayDate[] = []
+
+  for (const job of activeJobs) {
+    const rawDay = Number(job.pay_day)
+    if (!Number.isInteger(rawDay) || rawDay < 1 || rawDay > 31) continue
+    const year = today.getFullYear()
+    const month = today.getMonth()
+    const daysInThisMonth = new Date(year, month + 1, 0).getDate()
+    const clampedThisMonth = Math.min(rawDay, daysInThisMonth)
+    let nextDate = new Date(year, month, clampedThisMonth)
+    if (nextDate.getTime() < today.getTime()) {
+      const daysInNextMonth = new Date(year, month + 2, 0).getDate()
+      nextDate = new Date(year, month + 1, Math.min(rawDay, daysInNextMonth))
+    }
+    const daysUntil = Math.round((nextDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+    upcomingPayDates.push({
+      jobId: job.id,
+      employer: job.employer,
+      roleTitle: job.role_title,
+      payDay: rawDay,
+      daysUntil,
+      amount: Number(job.expected_salary) || 0,
+      currency: job.currency,
+    })
+  }
+
+  upcomingPayDates.sort((a, b) => a.daysUntil - b.daysUntil || a.payDay - b.payDay)
+
+  return {
+    activeCount: activeJobs.length,
+    endedCount: endedJobs.length,
+    hasArsEstimate,
+    hasUsdEstimate,
+    monthlyEstimatedArs,
+    monthlyEstimatedUsd,
+    upcomingPayDates,
+  }
+}
+
+export function calculateJobReceivedTotals(
+  jobId: string,
+  transactions: TransactionRow[],
+): { totalArs: number; totalUsd: number; paymentCount: number } {
+  let totalArs = 0
+  let totalUsd = 0
+  let paymentCount = 0
+
+  for (const tx of transactions) {
+    if (tx.job_id !== jobId || !isIncomeTx(tx.type)) continue
+    paymentCount += 1
+    if (tx.currency === 'ARS' && isRegisteredNumber(tx.original_amount)) {
+      totalArs += Math.max(0, Number(tx.original_amount))
+    } else {
+      totalUsd += Math.max(0, Number(tx.amount) || 0)
+    }
+  }
+
+  return {
+    totalArs: Math.round(totalArs * 100) / 100,
+    totalUsd: Math.round(totalUsd * 100) / 100,
+    paymentCount,
+  }
+}
+
+export function hasSimilarIncomeSource(
+  job: Pick<UserJobRow, 'employer' | 'role_title'>,
+  incomeSources: IncomeSourceRow[],
+): IncomeSourceRow | null {
+  const emp = job.employer.trim().toLowerCase()
+  const role = job.role_title.trim().toLowerCase()
+  if (!emp && !role) return null
+  return (
+    incomeSources.find((src) => {
+      const name = src.name.trim().toLowerCase()
+      if (!name) return false
+      return (emp && (name.includes(emp) || emp.includes(name))) || (role && name.includes(role))
+    }) ?? null
+  )
+}
+
 /**
  * Estado limpio de partida nueva desde cero (cero datos ficticios, campos sin registrar en `null`).
  * Se utiliza como base tanto en Preview aislada como en producción.
@@ -900,6 +1055,7 @@ export function createEmptyDashboardSnapshot(userId = DEMO_USER_ID): DashboardSn
     progression: [],
     incomeSources: [],
     projects: [],
+    jobs: [],
     expenseTemplates: [],
     customHabits: [],
   }

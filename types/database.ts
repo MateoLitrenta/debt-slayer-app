@@ -118,6 +118,31 @@ export interface CustomHabitRow {
   created_at?: string
 }
 
+export type JobEmploymentType =
+  | 'dependencia'
+  | 'freelance'
+  | 'medio_tiempo'
+  | 'contrato'
+  | 'otro'
+
+export type JobStatus = 'active' | 'ended'
+
+export interface UserJobRow {
+  id: string
+  user_id: string
+  employer: string
+  role_title: string
+  job_type: JobEmploymentType
+  expected_salary: number
+  currency: CurrencyCode
+  frequency: RecurrenceFrequency
+  pay_day?: number | null
+  start_date?: string | null
+  notes?: string | null
+  status: JobStatus
+  created_at?: string
+}
+
 export interface TransactionRow {
   id: string
   user_id: string
@@ -129,6 +154,7 @@ export interface TransactionRow {
   original_amount?: number
   payment_source?: string
   project_id?: string | null
+  job_id?: string | null
 }
 
 export interface FinancialSnapshotRow {
@@ -162,6 +188,7 @@ export interface DashboardSnapshot {
   progression: ProgressionPoint[]
   incomeSources: IncomeSourceRow[]
   projects: UserProjectRow[]
+  jobs: UserJobRow[]
   expenseTemplates: ExpenseTemplateRow[]
   customHabits: CustomHabitRow[]
 }

@@ -9,11 +9,14 @@ import type {
   ExpenseTemplateRow,
   FinancialSnapshotRow,
   IncomeSourceRow,
+  JobEmploymentType,
+  JobStatus,
   PhysicalStatsRow,
   ProfileRow,
   RecurrenceFrequency,
   TransactionRow,
   TransactionType,
+  UserJobRow,
   UserProjectRow,
 } from '@/types/database'
 import {
@@ -54,6 +57,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     snapshotsRes,
     incomeSourcesRes,
     projectsRes,
+    jobsRes,
     expenseTemplatesRes,
     customHabitsRes,
   ] = await Promise.all([
@@ -93,6 +97,11 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
       .order('created_at', { ascending: false }),
     client
       .from('user_projects')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+    client
+      .from('user_jobs')
       .select('*')
       .eq('user_id', userId)
       .order('created_at', { ascending: false }),
@@ -187,6 +196,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     ? []
     : ((incomeSourcesRes.data ?? []) as IncomeSourceRow[])
   const projects = projectsRes.error ? [] : ((projectsRes.data ?? []) as UserProjectRow[])
+  const jobs = jobsRes.error ? [] : ((jobsRes.data ?? []) as UserJobRow[])
   const expenseTemplates = expenseTemplatesRes.error
     ? []
     : ((expenseTemplatesRes.data ?? []) as ExpenseTemplateRow[])
@@ -225,6 +235,7 @@ export async function fetchSupabaseDashboard(userId: string): Promise<DashboardS
     ),
     incomeSources,
     projects,
+    jobs,
     expenseTemplates,
     customHabits,
   }
@@ -1249,5 +1260,74 @@ export async function deleteCustomHabitRow(id: string) {
   const client = getAuthorizedProductionClient()
   if (!client) return
   const { error } = await client.from('custom_habits').delete().eq('id', id)
+  if (error) throw error
+}
+
+export async function insertUserJobRow(
+  userId: string,
+  payload: {
+    employer: string
+    role_title: string
+    job_type: JobEmploymentType
+    expected_salary: number
+    currency: CurrencyCode
+    frequency: RecurrenceFrequency
+    pay_day?: number | null
+    start_date?: string | null
+    notes?: string | null
+    status?: JobStatus
+  },
+): Promise<UserJobRow | null> {
+  const client = getAuthorizedProductionClient()
+  if (!client) return null
+  const { data, error } = await client
+    .from('user_jobs')
+    .insert({
+      user_id: userId,
+      employer: payload.employer,
+      role_title: payload.role_title,
+      job_type: payload.job_type,
+      expected_salary: payload.expected_salary,
+      currency: payload.currency,
+      frequency: payload.frequency,
+      pay_day: payload.pay_day ?? null,
+      start_date: payload.start_date ?? null,
+      notes: payload.notes ?? null,
+      status: payload.status ?? 'active',
+    })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data as UserJobRow
+}
+
+export async function updateUserJobRow(
+  id: string,
+  patch: Partial<
+    Pick<
+      UserJobRow,
+      | 'employer'
+      | 'role_title'
+      | 'job_type'
+      | 'expected_salary'
+      | 'currency'
+      | 'frequency'
+      | 'pay_day'
+      | 'start_date'
+      | 'notes'
+      | 'status'
+    >
+  >,
+) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('user_jobs').update(patch).eq('id', id)
+  if (error) throw error
+}
+
+export async function deleteUserJobRow(id: string) {
+  const client = getAuthorizedProductionClient()
+  if (!client) return
+  const { error } = await client.from('user_jobs').delete().eq('id', id)
   if (error) throw error
 }

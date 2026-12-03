@@ -21,6 +21,7 @@ import CashFlowDeck from '@/components/CashFlowDeck'
 import DebtCard from '@/components/DebtCard'
 import HeroSection from '@/components/HeroSection'
 import InitialSetupModal from '@/components/InitialSetupModal'
+import JobsPanel, { type SaveJobPayload } from '@/components/JobsPanel'
 import MovementLog from '@/components/MovementLog'
 import PayDebtModal from '@/components/PayDebtModal'
 import PhysicalStatusPanel from '@/components/PhysicalStatusPanel'
@@ -43,12 +44,14 @@ import {
   deleteCustomHabitRow,
   deleteExpenseTemplateRow,
   deleteIncomeSourceRow,
+  deleteUserJobRow,
   deleteUserProjectRow,
   fetchSupabaseDashboard,
   insertCustomHabitRow,
   insertExpenseTemplateRow,
   insertIncomeSourceRow,
   insertTransactionRow,
+  insertUserJobRow,
   insertUserProjectRow,
   persistAssetAdditionAtomic,
   persistDebtCreationAtomic,
@@ -64,6 +67,7 @@ import {
   updateExpenseTemplateRow,
   updateIncomeSourceRow,
   updatePhysicalStatsRow,
+  updateUserJobRow,
   updateUserProjectRow,
   upsertDailyFinancialSnapshot,
 } from '@/lib/lifeRpgService'
@@ -85,6 +89,7 @@ import {
   formatCurrencyAmount,
   formatUsd,
   getNextDebtPriorityOrder,
+  hasSimilarIncomeSource,
   isDebtActive,
   isRegisteredNumber,
   moveActiveDebtByOffset,
@@ -102,6 +107,7 @@ import type {
   RecurrenceFrequency,
   TransactionRow,
   TransactionType,
+  UserJobRow,
   UserProjectRow,
 } from '@/types/database'
 import {
@@ -224,6 +230,7 @@ export default function LifeRpgDashboard() {
                 ...parsed.data,
                 incomeSources: parsed.data.incomeSources ?? [],
                 projects: parsed.data.projects ?? [],
+                jobs: parsed.data.jobs ?? [],
                 expenseTemplates: parsed.data.expenseTemplates ?? [],
                 customHabits: parsed.data.customHabits ?? [],
               })
@@ -458,6 +465,7 @@ export default function LifeRpgDashboard() {
       original_amount?: number
       payment_source?: string
       project_id?: string | null
+      job_id?: string | null
     },
   ): TransactionRow => ({
     id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -603,6 +611,166 @@ export default function LifeRpgDashboard() {
         opInFlightRef.current = false
       }
     }
+  }
+
+  // 1B. TRABAJOS ACTUALES (independiente de Proyectos; guardar/editar/finalizar/eliminar NUNCA genera ingresos)
+  const handleSaveJob = async (payload: SaveJobPayload) => {
+    markSandboxDirty()
+    if (payload.id) {
+      setData((prev) => ({
+        ...prev,
+        jobs: prev.jobs.map((j) =>
+          j.id === payload.id
+            ? {
+                ...j,
+                employer: payload.employer,
+                role_title: payload.role_title,
+                job_type: payload.job_type,
+                expected_salary: payload.expected_salary,
+                currency: payload.currency,
+                frequency: payload.frequency,
+                pay_day: payload.pay_day,
+                start_date: payload.start_date,
+                notes: payload.notes,
+              }
+            : j,
+        ),
+      }))
+      showToast({
+        tone: 'income',
+        title: `Trabajo actualizado: ${payload.employer}`,
+        subtitle: 'Guardado sin registrar cobro automático',
+      })
+      if (canPersistToDb) {
+        try {
+          await updateUserJobRow(payload.id, {
+            employer: payload.employer,
+            role_title: payload.role_title,
+            job_type: payload.job_type,
+            expected_salary: payload.expected_salary,
+            currency: payload.currency,
+            frequency: payload.frequency,
+            pay_day: payload.pay_day,
+            start_date: payload.start_date,
+            notes: payload.notes,
+          })
+        } catch (err) {
+          console.error('Error actualizando trabajo:', err)
+        }
+      }
+      return
+    }
+
+    const tempJob: UserJobRow = {
+      id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: activeUserId || DEMO_USER_ID,
+      employer: payload.employer,
+      role_title: payload.role_title,
+      job_type: payload.job_type,
+      expected_salary: payload.expected_salary,
+      currency: payload.currency,
+      frequency: payload.frequency,
+      pay_day: payload.pay_day,
+      start_date: payload.start_date,
+      notes: payload.notes,
+      status: 'active',
+      created_at: new Date().toISOString(),
+    }
+
+    setData((prev) => ({ ...prev, jobs: [tempJob, ...prev.jobs] }))
+    showToast({
+      tone: 'income',
+      title: `Trabajo agregado: ${payload.employer}`,
+      subtitle: 'Usá "Registrar cobro" cuando percibas un sueldo real',
+    })
+
+    if (canPersistToDb) {
+      try {
+        const saved = await insertUserJobRow(activeUserId, {
+          employer: payload.employer,
+          role_title: payload.role_title,
+          job_type: payload.job_type,
+          expected_salary: payload.expected_salary,
+          currency: payload.currency,
+          frequency: payload.frequency,
+          pay_day: payload.pay_day,
+          start_date: payload.start_date,
+          notes: payload.notes,
+          status: 'active',
+        })
+        if (saved) {
+          setData((prev) => ({
+            ...prev,
+            jobs: prev.jobs.map((j) => (j.id === tempJob.id ? saved : j)),
+          }))
+        }
+      } catch (err) {
+        console.error('Error guardando trabajo:', err)
+      }
+    }
+  }
+
+  const handleToggleJobStatus = async (job: UserJobRow) => {
+    markSandboxDirty()
+    const nextStatus = job.status === 'active' ? 'ended' : 'active'
+    setData((prev) => ({
+      ...prev,
+      jobs: prev.jobs.map((j) => (j.id === job.id ? { ...j, status: nextStatus } : j)),
+    }))
+    showToast({
+      tone: 'income',
+      title:
+        nextStatus === 'ended'
+          ? `Trabajo finalizado: ${job.employer}`
+          : `Trabajo reactivado: ${job.employer}`,
+      subtitle: 'El historial de cobros registrados se conserva intacto',
+    })
+    if (canPersistToDb) {
+      try {
+        await updateUserJobRow(job.id, { status: nextStatus })
+      } catch (err) {
+        console.error('Error actualizando estado de trabajo:', err)
+      }
+    }
+  }
+
+  const handleDeleteJob = async (jobId: string) => {
+    markSandboxDirty()
+    setData((prev) => ({
+      ...prev,
+      jobs: prev.jobs.filter((j) => j.id !== jobId),
+    }))
+    showToast({
+      tone: 'warning',
+      title: 'Trabajo eliminado',
+      subtitle: 'Los cobros ya confirmados permanecen en el historial',
+    })
+    if (canPersistToDb) {
+      try {
+        await deleteUserJobRow(jobId)
+      } catch (err) {
+        console.error('Error eliminando trabajo:', err)
+      }
+    }
+  }
+
+  const handleRecordJobPayment = (job: UserJobRow) => {
+    const similar = hasSimilarIncomeSource(job, data.incomeSources)
+    setQuickModal({
+      mode: 'income',
+      targetDebt: null,
+      prefill: {
+        label: `Sueldo · ${job.employer} (${job.role_title})`,
+        amount: job.expected_salary,
+        currency: job.currency,
+        jobId: job.id,
+        jobName: `${job.employer} — ${job.role_title}`,
+        duplicateWarning: similar
+          ? `Aviso anti-duplicado: ya tenés una fuente de ingreso frecuente similar ("${similar.name}"). Confirmá este cobro solo una vez.`
+          : undefined,
+        txCategory: 'fixed',
+      },
+    })
   }
 
   // 1. CATÁLOGOS PERSONALIZADOS DEL USUARIO (crear/editar/eliminar NUNCA genera cobros ni descuenta caja)
@@ -1630,6 +1798,7 @@ export default function LifeRpgDashboard() {
         original_amount: payload.originalAmount,
         payment_source: account,
         project_id: payload.projectId ?? null,
+        job_id: payload.jobId ?? null,
       })
       const nextMonthly = [newTx, ...data.monthlyTransactions]
       const nextTransactions = [newTx, ...data.transactions].slice(0, 80)
@@ -2239,7 +2408,17 @@ export default function LifeRpgDashboard() {
           eventFeedback={eventFeedback}
         />
 
-        {/* 3. INGRESOS FRECUENTES, PROYECTOS, GASTOS VARIABLES Y GASTOS FIJOS */}
+        {/* 3A. TRABAJOS ACTUALES (INDEPENDIENTE Y UBICADO ANTES DE PROYECTOS) */}
+        <JobsPanel
+          jobs={data.jobs}
+          transactions={data.transactions}
+          onSaveJob={handleSaveJob}
+          onToggleJobStatus={handleToggleJobStatus}
+          onDeleteJob={handleDeleteJob}
+          onRecordJobPayment={handleRecordJobPayment}
+        />
+
+        {/* 3B. INGRESOS FRECUENTES, PROYECTOS, GASTOS VARIABLES Y GASTOS FIJOS */}
         <CashFlowDeck
           totalIncome={metrics.monthlyIncome}
           totalExpenses={metrics.monthlyExpenses}
