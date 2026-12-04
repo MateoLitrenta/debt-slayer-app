@@ -90,6 +90,8 @@ interface MiMundoViewProps {
   } | null
   openJobFormNonce: number
   openProjectFormNonce: number
+  onConsumeJobFormNonce?: () => void
+  onConsumeProjectFormNonce?: () => void
   onMoveDebtUp: (id: string) => void
   onMoveDebtDown: (id: string) => void
   onDragStartDebt: (id: string) => void
@@ -147,6 +149,8 @@ export default function MiMundoView({
   paymentEffect,
   openJobFormNonce,
   openProjectFormNonce,
+  onConsumeJobFormNonce,
+  onConsumeProjectFormNonce,
   onMoveDebtUp,
   onMoveDebtDown,
   onDragStartDebt,
@@ -240,7 +244,7 @@ export default function MiMundoView({
       </div>
 
       {/* 7.1 MI EVOLUCIÓN: CHICHA + PROGRESO + HISTÓRICO */}
-      <section id="evolucion" className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+      <section id="evolucion" className="scroll-mt-20 grid grid-cols-1 gap-5 xl:grid-cols-12">
         <div className="neu-panel relative flex flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5 xl:col-span-6">
           <div
             className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
@@ -332,7 +336,7 @@ export default function MiMundoView({
       <section
         id="patrimonio"
         data-testid="mi-mundo-patrimonio"
-        className="neu-panel relative overflow-hidden rounded-2xl p-5"
+        className="neu-panel scroll-mt-20 relative overflow-hidden rounded-2xl p-4 sm:p-5"
       >
         <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#00ff9d] via-[#00e5ff] to-[#ff2e55]" />
 
@@ -441,7 +445,7 @@ export default function MiMundoView({
 
       {/* 7.3 MIS DEUDAS Y 7.4 MIS ACTIVOS */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
-        <section id="deudas" className="space-y-4 xl:col-span-7">
+        <section id="deudas" className="scroll-mt-20 space-y-4 xl:col-span-7">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff4d6d]">
@@ -553,7 +557,7 @@ export default function MiMundoView({
           )}
         </section>
 
-        <div id="activos" className="xl:col-span-5">
+        <div id="activos" className="scroll-mt-20 xl:col-span-5">
           <AssetsPanel
             assets={assets}
             totalAssets={metrics.totalAssets}
@@ -565,23 +569,24 @@ export default function MiMundoView({
       </div>
 
       {/* 7.5 MI CARRERA PROFESIONAL (TRABAJOS ACTUALES -> PROYECTOS -> PREPARACIÓN NEGOCIOS) */}
-      <section id="carrera" className="space-y-5">
+      <section id="carrera" className="scroll-mt-20 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Briefcase className="h-4 w-4 text-[#00e5ff]" />
             <h3 className="font-display text-lg font-bold text-white">Mi carrera profesional</h3>
           </div>
-          <span className="font-mono-num text-[11px] text-slate-500">
+          <span className="font-mono-num text-[11px] text-slate-400">
             Trabajos actuales, proyectos personales y base para futuros negocios
           </span>
         </div>
 
         {/* Trabajos actuales (siempre ANTES de Proyectos) */}
-        <div id="trabajos">
+        <div id="trabajos" className="scroll-mt-20">
           <JobsPanel
             jobs={jobs}
             transactions={transactions}
             openFormNonce={openJobFormNonce}
+            onConsumeOpenFormNonce={onConsumeJobFormNonce}
             onSaveJob={onSaveJob}
             onToggleJobStatus={onToggleJobStatus}
             onDeleteJob={onDeleteJob}
@@ -594,6 +599,7 @@ export default function MiMundoView({
           projects={projects}
           transactions={transactions}
           openFormNonce={openProjectFormNonce}
+          onConsumeOpenFormNonce={onConsumeProjectFormNonce}
           onSaveProject={onSaveProject}
           onToggleArchiveProject={onToggleArchiveProject}
           onDeleteProject={onDeleteProject}
@@ -625,7 +631,7 @@ export default function MiMundoView({
       </section>
 
       {/* 7.6 ESTADO FÍSICO Y HÁBITOS (SIEMPRE AL FINAL DE MI MUNDO) */}
-      <div id="habitos" className="pt-2">
+      <div id="habitos" className="scroll-mt-20 pt-2">
         <PhysicalStatusPanel
           physical={physical}
           energyPct={energyPct}

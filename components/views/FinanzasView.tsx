@@ -14,7 +14,7 @@ import CashFlowDeck from '@/components/CashFlowDeck'
 import LiquidityPanel from '@/components/LiquidityPanel'
 import MovementLog from '@/components/MovementLog'
 import { buildAppRouteHref } from '@/lib/navigation'
-import { formatSignedUsd, formatUsd } from '@/lib/rpgLogic'
+import { formatArs, formatSignedUsd, formatUsd } from '@/lib/rpgLogic'
 import type {
   CurrencyCode,
   DebtRow,
@@ -47,6 +47,10 @@ interface FinanzasViewProps {
     consolidatedLiquidityUsd: number | null
     monthlyIncome: number
     monthlyExpenses: number
+    monthlyIncomeArsUnconverted: number
+    monthlyExpensesArsUnconverted: number
+    monthlyIncomePendingRate: boolean
+    monthlyExpensesPendingRate: boolean
     monthlyNetFlow: number
     hasIncomeRegistered: boolean
     hasExpenseRegistered: boolean
@@ -122,6 +126,32 @@ export default function FinanzasView({
     : 0
   const deudasHref = buildAppRouteHref('mi-mundo', currentSearch, 'deudas')
 
+  const monthlyIncomeDisplay = !metrics.hasIncomeRegistered
+    ? 'Sin reg.'
+    : metrics.monthlyIncomePendingRate && metrics.monthlyIncome === 0
+      ? `+${formatArs(metrics.monthlyIncomeArsUnconverted)} (sin TC)`
+      : metrics.monthlyIncomePendingRate
+        ? `+${formatUsd(metrics.monthlyIncome)} + ${formatArs(metrics.monthlyIncomeArsUnconverted)}`
+        : `+${formatUsd(metrics.monthlyIncome)}`
+
+  const monthlyExpensesDisplay = !metrics.hasExpenseRegistered
+    ? 'Sin reg.'
+    : metrics.monthlyExpensesPendingRate && metrics.monthlyExpenses === 0
+      ? `-${formatArs(metrics.monthlyExpensesArsUnconverted)} (sin TC)`
+      : metrics.monthlyExpensesPendingRate
+        ? `-${formatUsd(metrics.monthlyExpenses)} + ${formatArs(metrics.monthlyExpensesArsUnconverted)}`
+        : `-${formatUsd(metrics.monthlyExpenses)}`
+
+  const hasFlowPendingRate =
+    metrics.monthlyIncomePendingRate || metrics.monthlyExpensesPendingRate
+  const monthlyNetFlowDisplay = !metrics.hasMonthlyFlowRegistered
+    ? 'Sin reg.'
+    : hasFlowPendingRate && metrics.monthlyNetFlow === 0
+      ? 'Pendiente TC'
+      : hasFlowPendingRate
+        ? `${formatSignedUsd(metrics.monthlyNetFlow)} + ARS`
+        : formatSignedUsd(metrics.monthlyNetFlow)
+
   return (
     <div data-testid="view-finanzas" className="space-y-6">
       {/* Cabecera de sección MICRO */}
@@ -142,29 +172,31 @@ export default function FinanzasView({
         {/* Resumen rápido del mes en Finanzas */}
         <div className="flex flex-wrap items-center gap-2 font-mono-num text-xs">
           <div className="rounded-xl border border-white/[0.07] bg-[#141821] px-3 py-2">
-            <span className="text-[10px] uppercase text-slate-500">Ingresos mes </span>
+            <span className="text-[10px] uppercase text-slate-400">Ingresos mes </span>
             <span className={metrics.hasIncomeRegistered ? 'font-bold text-[#00e5ff]' : 'text-slate-500'}>
-              {metrics.hasIncomeRegistered ? `+${formatUsd(metrics.monthlyIncome)}` : 'Sin reg.'}
+              {monthlyIncomeDisplay}
             </span>
           </div>
           <div className="rounded-xl border border-white/[0.07] bg-[#141821] px-3 py-2">
-            <span className="text-[10px] uppercase text-slate-500">Gastos mes </span>
+            <span className="text-[10px] uppercase text-slate-400">Gastos mes </span>
             <span className={metrics.hasExpenseRegistered ? 'font-bold text-[#ff5c7c]' : 'text-slate-500'}>
-              {metrics.hasExpenseRegistered ? `-${formatUsd(metrics.monthlyExpenses)}` : 'Sin reg.'}
+              {monthlyExpensesDisplay}
             </span>
           </div>
           <div className="rounded-xl border border-white/[0.07] bg-[#141821] px-3 py-2">
-            <span className="text-[10px] uppercase text-slate-500">Balance mes </span>
+            <span className="text-[10px] uppercase text-slate-400">Balance mes </span>
             <span
               className={
                 !metrics.hasMonthlyFlowRegistered
                   ? 'text-slate-500'
-                  : metrics.monthlyNetFlow >= 0
-                    ? 'font-bold text-[#00ff9d]'
-                    : 'font-bold text-orange-400'
+                  : hasFlowPendingRate && metrics.monthlyNetFlow === 0
+                    ? 'font-bold text-amber-300'
+                    : metrics.monthlyNetFlow >= 0
+                      ? 'font-bold text-[#00ff9d]'
+                      : 'font-bold text-orange-400'
               }
             >
-              {metrics.hasMonthlyFlowRegistered ? formatSignedUsd(metrics.monthlyNetFlow) : 'Sin reg.'}
+              {monthlyNetFlowDisplay}
             </span>
           </div>
         </div>
@@ -199,7 +231,7 @@ export default function FinanzasView({
       </div>
 
       {/* 6.1 DINERO DISPONIBLE */}
-      <div id="disponible" className="space-y-3">
+      <div id="disponible" className="scroll-mt-20 space-y-3">
         <LiquidityPanel
           bankBalanceArs={metrics.bankBalanceArs}
           cashBalanceArs={metrics.cashBalanceArs}
@@ -258,7 +290,7 @@ export default function FinanzasView({
       </div>
 
       {/* 6.3 & 6.4 INGRESOS Y GASTOS (MOTOR ÚNICO) */}
-      <div id="flujo" className="space-y-2">
+      <div id="flujo" className="scroll-mt-20 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <TrendingUp className="h-4 w-4 text-[#00e5ff]" />
@@ -275,6 +307,8 @@ export default function FinanzasView({
         <CashFlowDeck
           totalIncome={metrics.monthlyIncome}
           totalExpenses={metrics.monthlyExpenses}
+          monthlyIncomeArsUnconverted={metrics.monthlyIncomeArsUnconverted}
+          monthlyExpensesArsUnconverted={metrics.monthlyExpensesArsUnconverted}
           hasIncomeRegistered={metrics.hasIncomeRegistered}
           hasExpenseRegistered={metrics.hasExpenseRegistered}
           incomeSources={incomeSources}
@@ -306,7 +340,7 @@ export default function FinanzasView({
       <section
         id="planificacion"
         aria-label="Planificación y estadísticas"
-        className="neu-panel rounded-2xl border border-white/[0.06] p-5"
+        className="neu-panel scroll-mt-20 rounded-2xl border border-white/[0.06] p-5"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">

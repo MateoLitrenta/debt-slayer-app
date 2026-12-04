@@ -64,6 +64,7 @@ interface JobsPanelProps {
   jobs: UserJobRow[]
   transactions: TransactionRow[]
   openFormNonce?: number
+  onConsumeOpenFormNonce?: () => void
   onSaveJob: (payload: SaveJobPayload) => void
   onToggleJobStatus: (job: UserJobRow) => void
   onDeleteJob: (jobId: string) => void
@@ -74,6 +75,7 @@ export default function JobsPanel({
   jobs,
   transactions,
   openFormNonce = 0,
+  onConsumeOpenFormNonce,
   onSaveJob,
   onToggleJobStatus,
   onDeleteJob,
@@ -130,8 +132,9 @@ export default function JobsPanel({
   useEffect(() => {
     if (openFormNonce > 0) {
       openNewForm()
+      onConsumeOpenFormNonce?.()
     }
-  }, [openFormNonce])
+  }, [openFormNonce, onConsumeOpenFormNonce])
 
   const openEditForm = (job: UserJobRow) => {
     setEditingJobId(job.id)
@@ -412,7 +415,7 @@ export default function JobsPanel({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 <label className="font-mono-num mb-1 block text-[10px] uppercase tracking-wider text-slate-400">
                   Día cobro (1-31)

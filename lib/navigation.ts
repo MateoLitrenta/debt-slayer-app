@@ -39,59 +39,114 @@ export function buildAppRouteHref(
   return `${basePath}${query ? `?${query}` : ''}${hashSuffix}`
 }
 
+const MS_PER_DAY = 86_400_000
+
+export function getDaysInCalendarMonth(year: number, monthIndexZeroBased: number): number {
+  return new Date(Date.UTC(year, monthIndexZeroBased + 1, 0)).getUTCDate()
+}
+
+/**
+ * Calcula la próxima ocurrencia calendario de un día mensual (1..31),
+ * contemplando meses de 28, 29, 30 y 31 días, febrero, años bisiestos y cambio de año.
+ * Usa aritmética UTC por fecha calendario para evitar desfasajes por horario de verano (DST).
+ */
+export function computeNextOccurrenceOfDayOfMonth(
+  targetDay: number,
+  referenceDate: Date = new Date(),
+): { daysUntil: number; effectiveDay: number; nextDateIso: string } {
+  const year = referenceDate.getFullYear()
+  const month = referenceDate.getMonth()
+  const day = referenceDate.getDate()
+  const todayUtc = Date.UTC(year, month, day)
+
+  const clampedDay = Math.max(1, Math.min(31, Math.floor(targetDay)))
+  const daysInCurrent = getDaysInCalendarMonth(year, month)
+  const currentMonthDay = Math.min(clampedDay, daysInCurrent)
+
+  let nextYear = year
+  let nextMonth = month
+  let effectiveDay = currentMonthDay
+
+  if (currentMonthDay < day) {
+    nextYear = month === 11 ? year + 1 : year
+    nextMonth = month === 11 ? 0 : month + 1
+    const daysInNext = getDaysInCalendarMonth(nextYear, nextMonth)
+    effectiveDay = Math.min(clampedDay, daysInNext)
+  }
+
+  const nextUtc = Date.UTC(nextYear, nextMonth, effectiveDay)
+  const daysUntil = Math.max(0, Math.round((nextUtc - todayUtc) / MS_PER_DAY))
+  const nextDateIso = `${nextYear}-${String(nextMonth + 1).padStart(2, '0')}-${String(effectiveDay).padStart(2, '0')}`
+
+  return { daysUntil, effectiveDay, nextDateIso }
+}
+
 export interface UpcomingExpenseCommitment {
   templateId: string
   name: string
   amount: number
   currency: CurrencyCode
   dueDay: number
+  effectiveDay: number
+  nextDateIso: string
   daysUntil: number
   category: string | null
+  /** En V1.3 los gastos fijos con día de vencimiento representan compromisos previstos (sin estado pagado/impago individual). */
+  status: 'previsto'
 }
 
 /**
- * Calcula los próximos compromisos conocidos a partir de gastos fijos registrados con día de vencimiento.
- * Jamás inventa vencimientos ni modifica saldos.
+ * Calcula los próximos compromisos PREVISTOS a partir de gastos fijos registrados con día de vencimiento.
+ * Contempla meses de distinta duración, febrero y años bisiestos. Jamás inventa vencimientos ni modifica saldos.
  */
 export function computeUpcomingExpenseCommitments(
   expenseTemplates: ExpenseTemplateRow[],
   referenceDate: Date = new Date(),
 ): UpcomingExpenseCommitment[] {
-  const todayDay = referenceDate.getDate()
-  const daysInMonth = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth() + 1,
-    0,
-  ).getDate()
-
   return expenseTemplates
-    .filter((t) => t.kind === 'fixed' && typeof t.due_day === 'number' && t.due_day >= 1 && t.due_day <= 31)
+    .filter(
+      (t) =>
+        t.kind === 'fixed' &&
+        typeof t.due_day === 'number' &&
+        Number.isInteger(t.due_day) &&
+        t.due_day >= 1 &&
+        t.due_day <= 31,
+    )
     .map((t) => {
       const dueDay = Number(t.due_day)
-      const clampedCurrent = Math.min(dueDay, daysInMonth)
-      const daysUntil =
-        clampedCurrent >= todayDay
-          ? clampedCurrent - todayDay
-          : daysInMonth - todayDay + dueDay
+      const next = computeNextOccurrenceOfDayOfMonth(dueDay, referenceDate)
       return {
         templateId: t.id,
         name: t.name,
         amount: Number(t.amount) || 0,
         currency: (t.currency === 'ARS' ? 'ARS' : 'USD') as CurrencyCode,
         dueDay,
-        daysUntil,
+        effectiveDay: next.effectiveDay,
+        nextDateIso: next.nextDateIso,
+        daysUntil: next.daysUntil,
         category: t.category ?? null,
+        status: 'previsto' as const,
       }
     })
-    .sort((a, b) => a.daysUntil - b.daysUntil)
+    .sort((a, b) => a.daysUntil - b.daysUntil || a.effectiveDay - b.effectiveDay)
 }
 
-export type MovementTypeFilter = 'all' | 'income' | 'expense' | 'debt' | 'initial' | 'physical'
+export type MovementTypeFilter =
+  | 'all'
+  | 'income'
+  | 'expense'
+  | 'debt'
+  | 'assets'
+  | 'initial'
+  | 'physical'
 export type MovementCurrencyFilter = 'all' | 'ARS' | 'USD'
 export type MovementPeriodFilter = 'all' | 'month' | '7d'
 
 /**
  * Filtro EXCLUSIVO de visualización para el historial de movimientos.
+ * - `income`: incluye únicamente ingresos reales (`income_fixed`, `income_variable`, `extra_income`).
+ * - `expense`: incluye únicamente gastos reales (`ant_expense`, `extra_expense`, `card_expense`).
+ * - `assets`: agrupa altas, revaluaciones, bajas de activos y aumentos de deuda patrimoniales.
  * Nunca se utiliza para calcular saldos, liquidez ni patrimonio neto.
  */
 export function filterTransactionsForDisplay(
@@ -104,7 +159,7 @@ export function filterTransactionsForDisplay(
   referenceDate: Date = new Date(),
 ): TransactionRow[] {
   const refMs = referenceDate.getTime()
-  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000
+  const sevenDaysMs = 7 * MS_PER_DAY
   const refYear = referenceDate.getFullYear()
   const refMonth = referenceDate.getMonth()
 
@@ -117,9 +172,7 @@ export function filterTransactionsForDisplay(
         !(
           item.type === 'income_fixed' ||
           item.type === 'income_variable' ||
-          item.type === 'extra_income' ||
-          item.type === 'asset_added' ||
-          item.type === 'asset_updated'
+          item.type === 'extra_income'
         )
       ) {
         return false
@@ -129,9 +182,18 @@ export function filterTransactionsForDisplay(
         !(
           item.type === 'ant_expense' ||
           item.type === 'extra_expense' ||
-          item.type === 'card_expense' ||
-          item.type === 'debt_increase' ||
-          item.type === 'asset_removed'
+          item.type === 'card_expense'
+        )
+      ) {
+        return false
+      }
+      if (
+        filters.type === 'assets' &&
+        !(
+          item.type === 'asset_added' ||
+          item.type === 'asset_updated' ||
+          item.type === 'asset_removed' ||
+          item.type === 'debt_increase'
         )
       ) {
         return false
@@ -154,8 +216,15 @@ export function filterTransactionsForDisplay(
       }
     }
 
-    // 2. Moneda
+    // 2. Moneda (excluye registros no monetarios como hábitos y peso cuando se filtra por ARS o USD)
     if (filters.currency !== 'all') {
+      if (
+        item.type === 'workout_checkin' ||
+        item.type === 'habit_xp' ||
+        item.type === 'weight_update'
+      ) {
+        return false
+      }
       const itemCurrency = item.currency === 'ARS' ? 'ARS' : 'USD'
       if (itemCurrency !== filters.currency) return false
     }

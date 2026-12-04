@@ -28,7 +28,7 @@ import {
   computeJobsSummary,
   formatArs,
   formatCurrencyAmount,
-  formatLogTime,
+  formatLogDateTime,
   formatSignedArs,
   formatSignedUsd,
   formatUsd,
@@ -71,6 +71,10 @@ interface InicioViewProps {
     totalDebt: number
     monthlyIncome: number
     monthlyExpenses: number
+    monthlyIncomeArsUnconverted: number
+    monthlyExpensesArsUnconverted: number
+    monthlyIncomePendingRate: boolean
+    monthlyExpensesPendingRate: boolean
     netWorth: number
     debtPaidPct: number | null
     phase: LifePhaseMeta | null
@@ -128,6 +132,22 @@ export default function InicioView({
   const miMundoHref = buildAppRouteHref('mi-mundo', currentSearch)
   const deudasHref = buildAppRouteHref('mi-mundo', currentSearch, 'deudas')
   const movimientosHref = buildAppRouteHref('finanzas', currentSearch, 'movimientos')
+
+  const monthlyIncomeDisplay = !metrics.hasIncomeRegistered
+    ? 'Sin registrar'
+    : metrics.monthlyIncomePendingRate && metrics.monthlyIncome === 0
+      ? `+${formatArs(metrics.monthlyIncomeArsUnconverted)} (sin TC)`
+      : metrics.monthlyIncomePendingRate
+        ? `+${formatUsd(metrics.monthlyIncome)} + ${formatArs(metrics.monthlyIncomeArsUnconverted)}`
+        : `+${formatUsd(metrics.monthlyIncome)}`
+
+  const monthlyExpensesDisplay = !metrics.hasExpenseRegistered
+    ? 'Sin registrar'
+    : metrics.monthlyExpensesPendingRate && metrics.monthlyExpenses === 0
+      ? `-${formatArs(metrics.monthlyExpensesArsUnconverted)} (sin TC)`
+      : metrics.monthlyExpensesPendingRate
+        ? `-${formatUsd(metrics.monthlyExpenses)} + ${formatArs(metrics.monthlyExpensesArsUnconverted)}`
+        : `-${formatUsd(metrics.monthlyExpenses)}`
 
   return (
     <div data-testid="view-inicio" className="space-y-6">
@@ -453,7 +473,7 @@ export default function InicioView({
                     metrics.hasIncomeRegistered ? 'text-[#00e5ff]' : 'text-slate-500'
                   }`}
                 >
-                  {metrics.hasIncomeRegistered ? `+${formatUsd(metrics.monthlyIncome)}` : 'Sin registrar'}
+                  {monthlyIncomeDisplay}
                 </div>
               </div>
             </div>
@@ -465,7 +485,7 @@ export default function InicioView({
             </Link>
           </div>
 
-          <div className="neu-panel flex items-center justify-between gap-3 rounded-2xl px-4 py-3.5">
+          <div className="neu-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3.5">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff5c7c]">
                 <TrendingDown className="h-4 w-4" />
@@ -480,7 +500,7 @@ export default function InicioView({
                     metrics.hasExpenseRegistered ? 'text-[#ff5c7c]' : 'text-slate-500'
                   }`}
                 >
-                  {metrics.hasExpenseRegistered ? `-${formatUsd(metrics.monthlyExpenses)}` : 'Sin registrar'}
+                  {monthlyExpensesDisplay}
                 </div>
               </div>
             </div>
@@ -498,14 +518,17 @@ export default function InicioView({
       <section aria-label="Mi situación hoy" className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Deuda prioritaria + Próximos cobros y compromisos */}
         <div className="space-y-4 lg:col-span-6">
-          {/* Próxima deuda prioritaria */}
+          {/* Próxima deuda prioritaria (compromiso pendiente real) */}
           <div className="neu-panel rounded-2xl p-4 sm:p-5">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <CreditCard className="h-4 w-4 text-[#ff5c7c]" />
                 <h3 className="font-display text-sm font-bold text-white">
                   Deuda prioritaria (#1)
                 </h3>
+                <span className="font-mono-num rounded border border-[#ff2e55]/35 bg-[#ff2e55]/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#ff6b85]">
+                  Pendiente real
+                </span>
               </div>
               <Link
                 href={deudasHref}
@@ -552,20 +575,29 @@ export default function InicioView({
             )}
           </div>
 
-          {/* Próximos cobros y compromisos conocidos */}
+          {/* Cobros y compromisos previstos (sin estado de pago mensual individual en V1.3) */}
           <div className="neu-panel rounded-2xl p-4 sm:p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <CalendarClock className="h-4 w-4 text-[#00e5ff]" />
-              <h3 className="font-display text-sm font-bold text-white">
-                Próximos cobros y compromisos
-              </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="h-4 w-4 text-[#00e5ff]" />
+                <h3 className="font-display text-sm font-bold text-white">
+                  Cobros y compromisos previstos
+                </h3>
+              </div>
+              <span className="font-mono-num rounded border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300">
+                Previstos
+              </span>
             </div>
+            <p className="mb-3 font-mono-num text-[10px] text-slate-500">
+              Referencias según tus trabajos y gastos fijos cargados · No indican pagos impagos confirmados
+            </p>
 
             {jobsSummary.upcomingPayDates.length === 0 &&
-            upcomingCommitments.length === 0 &&
-            incomeSources.length === 0 ? (
-              <div className="neu-inset rounded-xl px-4 py-4 font-mono-num text-xs text-slate-500">
-                Todavía no registraste fechas de cobro ni gastos fijos con vencimiento.
+            upcomingCommitments.length === 0 ? (
+              <div className="neu-inset rounded-xl px-4 py-4 font-mono-num text-xs text-slate-400">
+                {incomeSources.length > 0
+                  ? `Tenés ${incomeSources.length} ${incomeSources.length === 1 ? 'fuente de ingreso frecuente' : 'fuentes de ingreso frecuente'} en Finanzas, sin fechas fijas de cobro ni vencimientos cargados.`
+                  : 'Todavía no registraste fechas de cobro ni gastos fijos con vencimiento.'}
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -582,9 +614,12 @@ export default function InicioView({
                           <span className="truncate text-xs font-bold text-white">
                             {item.employer}
                           </span>
+                          <span className="font-mono-num rounded bg-[#00ff9d]/12 px-1 py-0.5 text-[9px] text-[#00ff9d]">
+                            Cobro previsto
+                          </span>
                         </div>
                         <div className="font-mono-num text-[10px] text-slate-400">
-                          Día {item.payDay} ·{' '}
+                          Día {item.effectiveDay} ·{' '}
                           {item.daysUntil === 0 ? 'Hoy' : `En ${item.daysUntil} días`} ·{' '}
                           {formatCurrencyAmount(item.amount, item.currency)}
                         </div>
@@ -608,9 +643,14 @@ export default function InicioView({
                     className="neu-inset flex items-center justify-between gap-2 rounded-xl px-3 py-2.5"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-slate-200">{c.name}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-slate-200">{c.name}</span>
+                        <span className="font-mono-num rounded bg-amber-400/12 px-1 py-0.5 text-[9px] text-amber-300">
+                          Previsto
+                        </span>
+                      </div>
                       <div className="font-mono-num text-[10px] text-slate-400">
-                        Vence día {c.dueDay} ·{' '}
+                        Fecha prevista día {c.effectiveDay} ·{' '}
                         {c.daysUntil === 0 ? 'Hoy' : `En ${c.daysUntil} días`}
                       </div>
                     </div>
@@ -655,14 +695,20 @@ export default function InicioView({
                   >
                     <div className="min-w-0">
                       <div className="truncate text-slate-200">{tx.description}</div>
-                      <div className="text-[10px] text-slate-500">
-                        {formatLogTime(tx.created_at)}
+                      <div className="text-[10px] text-slate-400">
+                        {formatLogDateTime(tx.created_at)}
                       </div>
                     </div>
                     <span className="shrink-0 font-bold text-slate-200">
-                      {tx.currency === 'ARS' && tx.original_amount !== null && tx.original_amount !== undefined
-                        ? formatArs(Number(tx.original_amount))
-                        : formatUsd(Number(tx.amount) || 0)}
+                      {tx.type === 'workout_checkin' || tx.type === 'habit_xp'
+                        ? `+${Math.round(Number(tx.amount) || 0)} XP`
+                        : tx.type === 'weight_update'
+                          ? `${Number(tx.amount).toFixed(1)} kg`
+                          : tx.currency === 'ARS' &&
+                              tx.original_amount !== null &&
+                              tx.original_amount !== undefined
+                            ? formatArs(Number(tx.original_amount))
+                            : formatUsd(Number(tx.amount) || 0)}
                     </span>
                   </div>
                 ))}

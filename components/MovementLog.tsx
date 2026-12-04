@@ -8,7 +8,7 @@ import {
   type MovementPeriodFilter,
   type MovementTypeFilter,
 } from '@/lib/navigation'
-import { formatArs, formatLogTime, formatUsd } from '@/lib/rpgLogic'
+import { formatArs, formatLogDateTime, formatUsd } from '@/lib/rpgLogic'
 import type { TransactionRow } from '@/types/database'
 
 const TYPE_FILTERS: Array<{ id: MovementTypeFilter; label: string }> = [
@@ -16,6 +16,7 @@ const TYPE_FILTERS: Array<{ id: MovementTypeFilter; label: string }> = [
   { id: 'income', label: 'Ingresos' },
   { id: 'expense', label: 'Gastos' },
   { id: 'debt', label: 'Pagos' },
+  { id: 'assets', label: 'Activos' },
   { id: 'initial', label: 'Iniciales' },
   { id: 'physical', label: 'Hábitos' },
 ]
@@ -59,13 +60,14 @@ function getMovementMeta(type: string) {
       return { prefix: '[ING]', label: 'Ingreso', text: 'text-[#00e5ff]', badge: 'border-[#00e5ff]/30 bg-[#00e5ff]/10 text-[#00e5ff]' }
     case 'asset_added':
     case 'asset_updated':
-      return { prefix: '[ACT]', label: 'Activo', text: 'text-[#00e5ff]', badge: 'border-[#00e5ff]/30 bg-[#00e5ff]/10 text-[#00e5ff]' }
+    case 'asset_removed':
+      return { prefix: '[ACT]', label: 'Activo', text: 'text-purple-300', badge: 'border-purple-400/30 bg-purple-400/10 text-purple-300' }
     case 'ant_expense':
     case 'extra_expense':
     case 'card_expense':
-    case 'debt_increase':
-    case 'asset_removed':
       return { prefix: '[GAS]', label: 'Gasto', text: 'text-[#ff4d6d]', badge: 'border-[#ff2e55]/30 bg-[#ff2e55]/10 text-[#ff6b85]' }
+    case 'debt_increase':
+      return { prefix: '[DEU]', label: 'Ajuste deuda', text: 'text-orange-300', badge: 'border-orange-400/30 bg-orange-400/10 text-orange-300' }
     case 'initial_balance':
     case 'debt_initial':
       return { prefix: '[INI]', label: 'Inicial', text: 'text-amber-300', badge: 'border-amber-400/30 bg-amber-400/10 text-amber-300' }
@@ -109,7 +111,7 @@ export default function MovementLog({
     <section
       id="movimientos"
       data-testid="movement-log-section"
-      className="neu-panel flex h-full flex-col rounded-2xl p-5"
+      className="neu-panel scroll-mt-20 flex h-full flex-col rounded-2xl p-4 sm:p-5"
     >
       <div className="mb-3.5 flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
@@ -190,7 +192,7 @@ export default function MovementLog({
       )}
 
       <div className="terminal-screen flex flex-1 flex-col overflow-hidden rounded-xl">
-        <div className="flex items-center justify-between border-b border-[#00ff9d]/15 bg-[#0a0d12] px-3.5 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#00ff9d]/15 bg-[#0a0d12] px-3.5 py-2">
           <div className="flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-[#ff2e55]/80" />
             <span className="h-2 w-2 rounded-full bg-amber-400/80" />
@@ -224,8 +226,8 @@ export default function MovementLog({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] text-slate-500">
-                        {formatLogTime(entry.created_at)}
+                      <span className="text-[10px] text-slate-400">
+                        {formatLogDateTime(entry.created_at)}
                       </span>
                       <span className={`rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase ${meta.badge}`}>
                         {meta.label}
@@ -253,7 +255,7 @@ export default function MovementLog({
           )}
         </div>
 
-        <div className="border-t border-[#00ff9d]/10 bg-[#050709] px-3.5 py-2 font-mono-num text-[11px] text-[#00ff9d]/75">
+        <div className="break-all border-t border-[#00ff9d]/10 bg-[#050709] px-3.5 py-2 font-mono-num text-[11px] text-[#00ff9d]/75">
           <span className="text-emerald-500/55">chicha@finanzas:~$</span>{' '}
           <span>esperando_proximo_movimiento</span>
           <span className="animate-cursor ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 bg-[#00ff9d]" />

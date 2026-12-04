@@ -18,6 +18,7 @@ interface ProjectsPanelProps {
   projects: UserProjectRow[]
   transactions: TransactionRow[]
   openFormNonce?: number
+  onConsumeOpenFormNonce?: () => void
   onSaveProject: (payload: { id?: string; name: string; description: string }) => void
   onToggleArchiveProject: (project: UserProjectRow) => void
   onDeleteProject: (id: string) => void
@@ -28,6 +29,7 @@ export default function ProjectsPanel({
   projects,
   transactions,
   openFormNonce = 0,
+  onConsumeOpenFormNonce,
   onSaveProject,
   onToggleArchiveProject,
   onDeleteProject,
@@ -45,8 +47,9 @@ export default function ProjectsPanel({
       setProjName('')
       setProjDesc('')
       setProjectFormOpen(true)
+      onConsumeOpenFormNonce?.()
     }
-  }, [openFormNonce])
+  }, [openFormNonce, onConsumeOpenFormNonce])
 
   const activeProjects = projects.filter((p) => p.status === 'active')
   const archivedProjects = projects.filter((p) => p.status === 'archived')
@@ -83,7 +86,7 @@ export default function ProjectsPanel({
     <section
       id="proyectos"
       data-testid="projects-panel"
-      className="neu-panel relative overflow-hidden rounded-2xl p-5"
+      className="neu-panel scroll-mt-20 relative overflow-hidden rounded-2xl p-4 sm:p-5"
     >
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#00e5ff] via-purple-400 to-transparent opacity-80" />
 

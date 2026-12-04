@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Briefcase,
   CreditCard,
@@ -66,18 +66,47 @@ export default function QuickRegisterSheet({
   onTriggerHabit,
   onGoToHabits,
 }: QuickRegisterSheetProps) {
+  const [selectedDebtId, setSelectedDebtId] = useState<string>('')
+  const prevOpenRef = useRef(false)
+
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current
+    prevOpenRef.current = open
+    if (!open) return
+
+    if (justOpened) {
+      setSelectedDebtId(activeDebts[0]?.id ?? '')
+      return
+    }
+    if (selectedDebtId && !activeDebts.some((d) => d.id === selectedDebtId)) {
+      setSelectedDebtId(activeDebts[0]?.id ?? '')
+    }
+  }, [open, activeDebts, selectedDebtId])
+
   useEffect(() => {
     if (!open) return
+    const previousActive =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+      previousActive?.focus()
+    }
   }, [open, onClose])
 
   if (!open) return null
 
-  const priorityDebt = activeDebts[0] ?? null
+  const selectedDebt =
+    activeDebts.find((d) => d.id === selectedDebtId) ?? activeDebts[0] ?? null
+  const selectedDebtIndex = selectedDebt
+    ? activeDebts.findIndex((d) => d.id === selectedDebt.id)
+    : -1
 
   const runAndClose = (fn: () => void) => {
     onClose()
@@ -166,26 +195,62 @@ export default function QuickRegisterSheet({
                 </div>
               </button>
 
-              {priorityDebt && (
-                <button
-                  type="button"
-                  data-testid="register-action-pay-debt"
-                  onClick={() => runAndClose(() => onOpenPayDebt(priorityDebt))}
-                  className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#00ff9d]/25 bg-[#00ff9d]/[0.06] px-3.5 py-3 text-left transition hover:border-[#00ff9d]/65 hover:bg-[#00ff9d]/12"
-                >
-                  <CreditCard className="h-4 w-4 shrink-0 text-[#00ff9d]" />
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-bold text-white">
-                      Registrar pago de deuda
+              {selectedDebt && (
+                <div className="flex flex-col gap-2 rounded-xl border border-[#00ff9d]/25 bg-[#00ff9d]/[0.06] p-3">
+                  <button
+                    type="button"
+                    data-testid="register-action-pay-debt"
+                    onClick={() => runAndClose(() => onOpenPayDebt(selectedDebt))}
+                    className="flex w-full cursor-pointer items-center gap-3 text-left transition hover:opacity-95"
+                  >
+                    <CreditCard className="h-4 w-4 shrink-0 text-[#00ff9d]" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-bold text-white">
+                        Registrar pago de deuda
+                      </div>
+                      <div className="font-mono-num truncate text-[10px] text-slate-300">
+                        #{selectedDebtIndex + 1} {selectedDebt.name} ·{' '}
+                        {formatUsd(
+                          Math.max(
+                            0,
+                            Number(selectedDebt.total_amount) - Number(selectedDebt.paid_amount),
+                          ),
+                        )}
+                      </div>
                     </div>
-                    <div className="font-mono-num truncate text-[10px] text-slate-400">
-                      #1 {priorityDebt.name} ·{' '}
-                      {formatUsd(
-                        Math.max(0, Number(priorityDebt.total_amount) - Number(priorityDebt.paid_amount)),
-                      )}
+                  </button>
+
+                  {activeDebts.length > 1 && (
+                    <div className="border-t border-white/[0.07] pt-2">
+                      <label
+                        htmlFor="quick-register-debt-select"
+                        className="sr-only"
+                      >
+                        Elegir deuda pendiente a pagar
+                      </label>
+                      <select
+                        id="quick-register-debt-select"
+                        data-testid="register-debt-select"
+                        value={selectedDebt.id}
+                        onChange={(e) => setSelectedDebtId(e.target.value)}
+                        className="font-mono-num w-full cursor-pointer rounded-lg border border-white/15 bg-[#090d14] px-2.5 py-1.5 text-[11px] text-slate-200 outline-none focus:border-[#00ff9d]"
+                      >
+                        {activeDebts.map((debt, idx) => {
+                          const rem = Math.max(
+                            0,
+                            Number(debt.total_amount) - Number(debt.paid_amount),
+                          )
+                          return (
+                            <option key={debt.id} value={debt.id}>
+                              #{idx + 1} {debt.name} — Pendiente {formatUsd(rem)}
+                              {idx === 0 ? ' (Sugerida)' : ''}
+                            </option>
+                          )
+                        })}
+                      </select>
                     </div>
-                  </div>
-                </button>
+                  )}
+                </div>
               )}
 
               <button
@@ -216,10 +281,10 @@ export default function QuickRegisterSheet({
                       key={job.id}
                       type="button"
                       onClick={() => runAndClose(() => onRecordJobPayment(job))}
-                      className="font-mono-num inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#00ff9d]/35 bg-[#00ff9d]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#00ff9d] transition hover:border-[#00ff9d] hover:bg-[#00ff9d]/20"
+                      className="font-mono-num inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-[#00ff9d]/35 bg-[#00ff9d]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#00ff9d] transition hover:border-[#00ff9d] hover:bg-[#00ff9d]/20"
                     >
-                      <Briefcase className="h-3 w-3" />
-                      <span>
+                      <Briefcase className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
                         {job.employer} ({formatCurrencyAmount(job.expected_salary, job.currency)})
                       </span>
                     </button>
@@ -239,10 +304,10 @@ export default function QuickRegisterSheet({
                       key={project.id}
                       type="button"
                       onClick={() => runAndClose(() => onRecordProjectIncome(project))}
-                      className="font-mono-num inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#00e5ff]/35 bg-[#00e5ff]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#00e5ff] transition hover:border-[#00e5ff] hover:bg-[#00e5ff]/20"
+                      className="font-mono-num inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-[#00e5ff]/35 bg-[#00e5ff]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#00e5ff] transition hover:border-[#00e5ff] hover:bg-[#00e5ff]/20"
                     >
-                      <FolderKanban className="h-3 w-3" />
-                      <span>{project.name}</span>
+                      <FolderKanban className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{project.name}</span>
                     </button>
                   ))}
                 </div>

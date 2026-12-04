@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import {
   calculateProjectIncomeUsd,
+  formatArs,
   formatCurrencyAmount,
   formatFrequencyLabel,
   formatUsd,
@@ -50,6 +51,8 @@ const FIXED_EXPENSE_FREQUENCIES: RecurrenceFrequency[] = [
 interface CashFlowDeckProps {
   totalIncome: number
   totalExpenses: number
+  monthlyIncomeArsUnconverted?: number
+  monthlyExpensesArsUnconverted?: number
   hasIncomeRegistered: boolean
   hasExpenseRegistered: boolean
   incomeSources: IncomeSourceRow[]
@@ -95,6 +98,8 @@ interface CashFlowDeckProps {
 export default function CashFlowDeck({
   totalIncome,
   totalExpenses,
+  monthlyIncomeArsUnconverted = 0,
+  monthlyExpensesArsUnconverted = 0,
   hasIncomeRegistered,
   hasExpenseRegistered,
   incomeSources,
@@ -313,7 +318,13 @@ export default function CashFlowDeck({
                         : 'border-white/10 bg-white/[0.04] text-slate-400'
                     }`}
                   >
-                    {hasIncomeRegistered ? `+${formatUsd(totalIncome)}` : 'Sin registrar'}
+                    {hasIncomeRegistered
+                      ? monthlyIncomeArsUnconverted > 0 && totalIncome === 0
+                        ? `+${formatArs(monthlyIncomeArsUnconverted)} (sin TC)`
+                        : monthlyIncomeArsUnconverted > 0
+                          ? `+${formatUsd(totalIncome)} + ${formatArs(monthlyIncomeArsUnconverted)}`
+                          : `+${formatUsd(totalIncome)}`
+                      : 'Sin registrar'}
                   </span>
                 </div>
                 <p className="font-mono-num text-[11px] text-slate-400">
@@ -813,7 +824,13 @@ export default function CashFlowDeck({
                         : 'border-white/10 bg-white/[0.04] text-slate-400'
                     }`}
                   >
-                    {hasExpenseRegistered ? `-${formatUsd(totalExpenses)}` : 'Sin registrar'}
+                    {hasExpenseRegistered
+                      ? monthlyExpensesArsUnconverted > 0 && totalExpenses === 0
+                        ? `-${formatArs(monthlyExpensesArsUnconverted)} (sin TC)`
+                        : monthlyExpensesArsUnconverted > 0
+                          ? `-${formatUsd(totalExpenses)} + ${formatArs(monthlyExpensesArsUnconverted)}`
+                          : `-${formatUsd(totalExpenses)}`
+                      : 'Sin registrar'}
                   </span>
                 </div>
                 <p className="font-mono-num text-[11px] text-slate-400">
@@ -867,7 +884,7 @@ export default function CashFlowDeck({
                 aria-label="Nombre de acceso rápido de gasto"
                 className="w-full rounded-lg border border-white/10 bg-[#0b0d12] px-3 py-2 text-xs text-white placeholder:text-slate-600 outline-none focus:border-[#ff2e55]/60"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="flex gap-1.5">
                   <input
                     type="text"
@@ -1038,7 +1055,7 @@ export default function CashFlowDeck({
                 aria-label="Nombre de gasto fijo"
                 className="w-full rounded-lg border border-white/10 bg-[#0b0d12] px-3 py-2 text-xs text-white placeholder:text-slate-600 outline-none focus:border-amber-400/60"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="flex gap-1.5">
                   <input
                     type="text"
