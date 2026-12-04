@@ -1,42 +1,40 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { usePathname, useRouter } from 'next/navigation'
 import {
   AlertTriangle,
   CheckCircle2,
-  CreditCard,
   Dumbbell,
   FlaskConical,
   Loader2,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   TrendingUp,
 } from 'lucide-react'
-import AssetsPanel from '@/components/AssetsPanel'
-import SecretAccessTerminal, {
-  type TerminalSessionTokens,
-} from '@/components/SecretAccessTerminal'
-import CashFlowDeck from '@/components/CashFlowDeck'
-import DebtCard from '@/components/DebtCard'
-import HeroSection from '@/components/HeroSection'
 import InitialSetupModal from '@/components/InitialSetupModal'
-import JobsPanel, { type SaveJobPayload } from '@/components/JobsPanel'
-import MovementLog from '@/components/MovementLog'
+import type { SaveJobPayload } from '@/components/JobsPanel'
 import PayDebtModal from '@/components/PayDebtModal'
-import PhysicalStatusPanel from '@/components/PhysicalStatusPanel'
-import ProgressionChart from '@/components/ProgressionChart'
 import QuickEventModal, {
   type QuickEventPayload,
   type QuickEventPrefill,
   type QuickModalMode,
 } from '@/components/QuickEventModal'
+import QuickRegisterSheet from '@/components/QuickRegisterSheet'
+import SecretAccessTerminal, {
+  type TerminalSessionTokens,
+} from '@/components/SecretAccessTerminal'
 import TopBar from '@/components/TopBar'
 import type { ChichaState } from '@/components/chicha/types'
+import AppNavigation from '@/components/navigation/AppNavigation'
+import FinanzasView from '@/components/views/FinanzasView'
+import InicioView from '@/components/views/InicioView'
+import MiMundoView from '@/components/views/MiMundoView'
 import {
   canPersistFinancialChange,
   isStrictSupabaseAuthEnabled,
 } from '@/lib/authGuard'
+import { buildAppRouteHref, resolveAppSection } from '@/lib/navigation'
 import {
   clearInMemoryAccessSession,
   createClientTxId,
@@ -146,6 +144,14 @@ export default function LifeRpgDashboard() {
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
 
+  const pathname = usePathname()
+  const router = useRouter()
+  const activeSection = resolveAppSection(pathname)
+  const [currentSearch, setCurrentSearch] = useState('')
+  const [registerSheetOpen, setRegisterSheetOpen] = useState(false)
+  const [openJobFormNonce, setOpenJobFormNonce] = useState(0)
+  const [openProjectFormNonce, setOpenProjectFormNonce] = useState(0)
+
   const [initialSetupOpen, setInitialSetupOpen] = useState(false)
   const [selectedDebt, setSelectedDebt] = useState<DebtRow | null>(null)
   const [draggingDebtId, setDraggingDebtId] = useState<string | null>(null)
@@ -155,6 +161,12 @@ export default function LifeRpgDashboard() {
     targetDebt: DebtRow | null
     prefill?: QuickEventPrefill | null
   }>({ mode: null, targetDebt: null, prefill: null })
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setCurrentSearch(window.location.search)
+    }
+  }, [pathname])
 
   const [paymentEffect, setPaymentEffect] = useState<{
     id: number
@@ -202,6 +214,30 @@ export default function LifeRpgDashboard() {
   const activeUserId = strictAuthEnabled
     ? (authenticatedOwnerId ?? '')
     : LEGACY_FALLBACK_USER_ID
+
+  const resetAuthenticatedSessionState = useCallback(
+    (reason: 'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden' = 'unauthenticated') => {
+      setData(createEmptyDashboardSnapshot())
+      setAuthenticatedOwnerId(null)
+      setDbConnected(false)
+      setAuthBlockReason(reason)
+      setSelectedDebt(null)
+      setQuickModal({ mode: null, targetDebt: null, prefill: null })
+      setRegisterSheetOpen(false)
+      setInitialSetupOpen(false)
+      setToast(null)
+      setEventFeedback(null)
+      setPaymentEffect(null)
+      setEnergyPct(null)
+      setHealthSessionDelta(0)
+      setSyncError(null)
+      setDraggingDebtId(null)
+      setDragOverDebtId(null)
+      setOpenJobFormNonce(0)
+      setOpenProjectFormNonce(0)
+    },
+    [],
+  )
 
   // Hidratación segura:
   // - En Preview / Sandbox inicia una partida completamente vacía y aislada (sin tocar producción).
@@ -283,91 +319,29 @@ export default function LifeRpgDashboard() {
             window.location.hash.includes('type=recovery')
           ) {
             if (active) {
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
+              resetAuthenticatedSessionState('unauthenticated')
             }
             return
           }
           if (!client) {
             if (active) {
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
+              resetAuthenticatedSessionState('unauthenticated')
             }
             return
           }
 
-          // Verificar sesión real del lado servidor mediante cookie HttpOnly (sin refreshToken en navegador)
-          let verifiedUserId: string | null = null
-          try {
-            const sessionRes = await fetch('/api/auth/session', {
-              method: 'GET',
-              credentials: 'same-origin',
-              cache: 'no-store',
-            })
-            const sessionJson = (await sessionRes.json().catch(() => ({}))) as {
-              authenticated?: boolean
-              userId?: string
-              accessToken?: string
-              expiresAt?: number
-              reason?: 'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden'
-            }
+          // Verificar/renovar sesión real del lado servidor mediante lock single-flight (sin refreshToken en navegador)
+          const verifiedSession = await refreshAccessTokenFromServer()
+          if (!active) return
 
-            if (
-              sessionRes.ok &&
-              sessionJson.authenticated &&
-              sessionJson.userId &&
-              sessionJson.accessToken
-            ) {
-              const hydrated = setInMemoryAccessSession(
-                {
-                  userId: sessionJson.userId,
-                  accessToken: sessionJson.accessToken,
-                  expiresAt: sessionJson.expiresAt,
-                },
-                { broadcast: false },
-              )
-              if (hydrated.authorized && hydrated.userId) {
-                verifiedUserId = hydrated.userId
-              } else if (active) {
-                clearInMemoryAccessSession(false)
-                setAuthenticatedOwnerId(null)
-                setDbConnected(false)
-                setAuthBlockReason('not_owner')
-                return
-              }
-            } else if (active) {
-              clearInMemoryAccessSession(false)
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason(sessionJson.reason ?? 'unauthenticated')
-              return
-            }
-          } catch {
-            if (active) {
-              clearInMemoryAccessSession(false)
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
-            }
+          if (!verifiedSession?.userId) {
+            resetAuthenticatedSessionState('unauthenticated')
             return
           }
 
-          if (!verifiedUserId) {
-            if (active) {
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
-            }
-            return
-          }
-
-          targetUserId = verifiedUserId
-          if (active) {
-            setAuthenticatedOwnerId(verifiedUserId)
-            setAuthBlockReason(null)
-          }
+          targetUserId = verifiedSession.userId
+          setAuthenticatedOwnerId(verifiedSession.userId)
+          setAuthBlockReason(null)
         }
 
         const snapshot = await fetchSupabaseDashboard(targetUserId)
@@ -387,10 +361,14 @@ export default function LifeRpgDashboard() {
       } catch (err) {
         console.error('Error al cargar datos de Supabase:', err)
         if (active) {
-          setDbConnected(false)
-          setSyncError(
-            'No se pudo sincronizar con Supabase en este momento. Verificá tu conexión para cargar tus datos persistidos.',
-          )
+          if (isAuthSessionExpiredError(err)) {
+            resetAuthenticatedSessionState('unauthenticated')
+          } else {
+            setDbConnected(false)
+            setSyncError(
+              'No se pudo sincronizar con Supabase en este momento. Verificá tu conexión para cargar tus datos persistidos.',
+            )
+          }
         }
       } finally {
         if (active) {
@@ -406,10 +384,7 @@ export default function LifeRpgDashboard() {
       ? subscribeAuthSync((event) => {
           if (!active) return
           if (event.type === 'LOGGED_OUT') {
-            setData(createEmptyDashboardSnapshot())
-            setAuthenticatedOwnerId(null)
-            setDbConnected(false)
-            setAuthBlockReason('unauthenticated')
+            resetAuthenticatedSessionState('unauthenticated')
           }
         })
       : null
@@ -418,7 +393,7 @@ export default function LifeRpgDashboard() {
       active = false
       unsubscribeSync?.()
     }
-  }, [strictAuthEnabled, authRefreshNonce])
+  }, [strictAuthEnabled, authRefreshNonce, resetAuthenticatedSessionState])
 
   // Persistencia aislada en Preview/Sandbox SOLO tras acciones reales del usuario
   useEffect(() => {
@@ -469,7 +444,10 @@ export default function LifeRpgDashboard() {
   const financialHealth = computeFinancialHealthScore(metrics, healthSessionDelta)
   const activeDebts = sortActiveDebtsByPriority(data.debts)
   const paidDebts = data.debts.filter((d) => !isDebtActive(d))
-  const orderedDebts = [...activeDebts, ...paidDebts]
+  const activeJobs = data.jobs.filter((j) => j.status === 'active')
+  const activeProjects = data.projects.filter((p) => p.status === 'active')
+  const anyModalOpen =
+    registerSheetOpen || initialSetupOpen || Boolean(selectedDebt) || Boolean(quickModal.mode)
 
   const derivedChichaState = deriveChichaState({
     netWorth: metrics.netWorth,
@@ -530,10 +508,7 @@ export default function LifeRpgDashboard() {
       const refreshed = await refreshAccessTokenFromServer()
       if (!active) return
       if (!refreshed) {
-        setData(createEmptyDashboardSnapshot())
-        setAuthenticatedOwnerId(null)
-        setDbConnected(false)
-        setAuthBlockReason('unauthenticated')
+        resetAuthenticatedSessionState('unauthenticated')
       }
     }
 
@@ -553,7 +528,7 @@ export default function LifeRpgDashboard() {
       window.clearInterval(intervalId)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [strictAuthEnabled, isSandbox, authenticatedOwnerId])
+  }, [strictAuthEnabled, isSandbox, authenticatedOwnerId, resetAuthenticatedSessionState])
 
   const handleSignOut = async () => {
     try {
@@ -572,19 +547,13 @@ export default function LifeRpgDashboard() {
         await client.auth.signOut().catch(() => {})
       }
     }
-    setData(createEmptyDashboardSnapshot())
-    setAuthenticatedOwnerId(null)
-    setDbConnected(false)
-    setAuthBlockReason('unauthenticated')
+    resetAuthenticatedSessionState('unauthenticated')
   }
 
   const recoverSnapshotOnSyncError = async (contextLabel: string, err: unknown) => {
     console.error(`Error sincronizando ${contextLabel}:`, err)
     if (isAuthSessionExpiredError(err)) {
-      setData(createEmptyDashboardSnapshot())
-      setAuthenticatedOwnerId(null)
-      setDbConnected(false)
-      setAuthBlockReason('unauthenticated')
+      resetAuthenticatedSessionState('unauthenticated')
       return
     }
     setSyncError(
@@ -598,6 +567,15 @@ export default function LifeRpgDashboard() {
         console.error('Error recargando estado consistente:', reloadErr)
       }
     }
+  }
+
+  const handleAuxiliarySyncError = (contextLabel: string, err: unknown) => {
+    console.error(`Error ${contextLabel}:`, err)
+    if (isAuthSessionExpiredError(err)) {
+      resetAuthenticatedSessionState('unauthenticated')
+      return
+    }
+    setSyncError(`No se pudo sincronizar "${contextLabel}" con Supabase.`)
   }
 
   // 0. SALDOS INICIALES INDEPENDIENTES (ARS, USD y Cotización — sin contar como ingresos del mes)
@@ -726,7 +704,7 @@ export default function LifeRpgDashboard() {
             notes: payload.notes,
           })
         } catch (err) {
-          console.error('Error actualizando trabajo:', err)
+          handleAuxiliarySyncError('actualizando trabajo', err)
         }
       }
       return
@@ -776,7 +754,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando trabajo:', err)
+        handleAuxiliarySyncError('guardando trabajo', err)
       }
     }
   }
@@ -800,7 +778,7 @@ export default function LifeRpgDashboard() {
       try {
         await updateUserJobRow(job.id, { status: nextStatus })
       } catch (err) {
-        console.error('Error actualizando estado de trabajo:', err)
+        handleAuxiliarySyncError('actualizando estado de trabajo', err)
       }
     }
   }
@@ -820,7 +798,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteUserJobRow(jobId)
       } catch (err) {
-        console.error('Error eliminando trabajo:', err)
+        handleAuxiliarySyncError('eliminando trabajo', err)
       }
     }
   }
@@ -882,7 +860,7 @@ export default function LifeRpgDashboard() {
             frequency: payload.frequency,
           })
         } catch (err) {
-          console.error('Error actualizando fuente de ingreso:', err)
+          handleAuxiliarySyncError('actualizando fuente de ingreso', err)
         }
       }
       return
@@ -919,7 +897,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando fuente de ingreso:', err)
+        handleAuxiliarySyncError('guardando fuente de ingreso', err)
       }
     }
   }
@@ -934,7 +912,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteIncomeSourceRow(id)
       } catch (err) {
-        console.error('Error eliminando fuente de ingreso:', err)
+        handleAuxiliarySyncError('eliminando fuente de ingreso', err)
       }
     }
   }
@@ -966,7 +944,7 @@ export default function LifeRpgDashboard() {
             description: payload.description || null,
           })
         } catch (err) {
-          console.error('Error actualizando proyecto:', err)
+          handleAuxiliarySyncError('actualizando proyecto', err)
         }
       }
       return
@@ -1000,7 +978,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando proyecto:', err)
+        handleAuxiliarySyncError('guardando proyecto', err)
       }
     }
   }
@@ -1016,7 +994,7 @@ export default function LifeRpgDashboard() {
       try {
         await updateUserProjectRow(project.id, { status: nextStatus })
       } catch (err) {
-        console.error('Error archivando proyecto:', err)
+        handleAuxiliarySyncError('archivando proyecto', err)
       }
     }
   }
@@ -1031,7 +1009,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteUserProjectRow(id)
       } catch (err) {
-        console.error('Error eliminando proyecto:', err)
+        handleAuxiliarySyncError('eliminando proyecto', err)
       }
     }
   }
@@ -1080,7 +1058,7 @@ export default function LifeRpgDashboard() {
             category: payload.category ?? null,
           })
         } catch (err) {
-          console.error('Error actualizando plantilla de gasto:', err)
+          handleAuxiliarySyncError('actualizando plantilla de gasto', err)
         }
       }
       return
@@ -1126,7 +1104,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando plantilla de gasto:', err)
+        handleAuxiliarySyncError('guardando plantilla de gasto', err)
       }
     }
   }
@@ -1141,7 +1119,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteExpenseTemplateRow(id)
       } catch (err) {
-        console.error('Error eliminando plantilla de gasto:', err)
+        handleAuxiliarySyncError('eliminando plantilla de gasto', err)
       }
     }
   }
@@ -1175,7 +1153,7 @@ export default function LifeRpgDashboard() {
             xp_reward: payload.xp_reward,
           })
         } catch (err) {
-          console.error('Error actualizando hábito personalizado:', err)
+          handleAuxiliarySyncError('actualizando hábito personalizado', err)
         }
       }
       return
@@ -1210,7 +1188,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando hábito personalizado:', err)
+        handleAuxiliarySyncError('guardando hábito personalizado', err)
       }
     }
   }
@@ -1225,7 +1203,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteCustomHabitRow(id)
       } catch (err) {
-        console.error('Error eliminando hábito personalizado:', err)
+        handleAuxiliarySyncError('eliminando hábito personalizado', err)
       }
     }
   }
@@ -1501,7 +1479,7 @@ export default function LifeRpgDashboard() {
         }
         await Promise.all(ops)
       } catch (err) {
-        console.error('Error sincronizando hábito en Supabase:', err)
+        handleAuxiliarySyncError('sincronizando hábito', err)
       } finally {
         setSyncing(false)
       }
@@ -1824,7 +1802,7 @@ export default function LifeRpgDashboard() {
             }),
           ])
         } catch (err) {
-          console.error('Error sincronizando cargo en deuda:', err)
+          await recoverSnapshotOnSyncError('cargo en deuda', err)
         } finally {
           setSyncing(false)
         }
@@ -2069,6 +2047,10 @@ export default function LifeRpgDashboard() {
         await persistDebtPriorityOrder(activeUserId, orderedActiveIds)
       } catch (err) {
         console.error('Error guardando prioridad de deudas:', err)
+        if (isAuthSessionExpiredError(err)) {
+          resetAuthenticatedSessionState('unauthenticated')
+          return
+        }
         setData((prev) => ({ ...prev, debts: previousDebts }))
         setSyncError('No se pudo guardar el orden de prioridad de deudas. Se restauró el orden anterior.')
       } finally {
@@ -2150,7 +2132,7 @@ export default function LifeRpgDashboard() {
           }),
         ])
       } catch (err) {
-        console.error('Error actualizando activo:', err)
+        await recoverSnapshotOnSyncError('actualización de activo', err)
       } finally {
         setSyncing(false)
       }
@@ -2216,7 +2198,7 @@ export default function LifeRpgDashboard() {
           }),
         ])
       } catch (err) {
-        console.error('Error eliminando activo:', err)
+        await recoverSnapshotOnSyncError('baja de activo', err)
       } finally {
         setSyncing(false)
       }
@@ -2246,7 +2228,7 @@ export default function LifeRpgDashboard() {
           setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
         }
       } catch (err) {
-        console.error('Error reiniciando semana física:', err)
+        handleAuxiliarySyncError('reiniciando semana física', err)
       }
     }
   }
@@ -2289,7 +2271,7 @@ export default function LifeRpgDashboard() {
           setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
         }
       } catch (err) {
-        console.error('Error actualizando peso:', err)
+        handleAuxiliarySyncError('actualizando peso', err)
       } finally {
         setSyncing(false)
       }
@@ -2327,8 +2309,9 @@ export default function LifeRpgDashboard() {
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#0f1115] text-slate-100">
+    <div className="min-h-screen overflow-x-clip bg-[#0f1115] text-slate-100">
       <TopBar
+        activeSection={activeSection}
         availableMoneyArs={metrics.totalLiquidityArs}
         availableMoneyUsd={metrics.totalLiquidityUsd}
         hasArsLiquidity={metrics.hasArsLiquidityRegistered}
@@ -2343,9 +2326,7 @@ export default function LifeRpgDashboard() {
         canSignOut={Boolean(strictAuthEnabled && authenticatedOwnerId && !isSandbox)}
         onSignOut={handleSignOut}
         onOpenInitialSetup={() => setInitialSetupOpen(true)}
-        onOpenIncome={() => setQuickModal({ mode: 'income', targetDebt: null })}
-        onOpenExpense={() => setQuickModal({ mode: 'expense', targetDebt: null })}
-        onOpenAddDebt={() => setQuickModal({ mode: 'debt', targetDebt: null })}
+        onOpenRegister={() => setRegisterSheetOpen(true)}
       />
 
       {/* Aviso de Preview aislada (partida vacía de prueba, cero escrituras en producción) */}
@@ -2415,14 +2396,21 @@ export default function LifeRpgDashboard() {
       )}
 
       {syncError && (
-        <div className="border-b border-[#ff2e55]/30 bg-[#ff2e55]/10 px-4 py-2 text-center font-mono-num text-[11px] text-[#ff8aa0]">
+        <div
+          role="alert"
+          className="border-b border-[#ff2e55]/30 bg-[#ff2e55]/10 px-4 py-2 text-center font-mono-num text-[11px] text-[#ff8aa0]"
+        >
           {syncError}
         </div>
       )}
 
-      {/* Notificación flotante */}
+      {/* Notificación flotante (respetando barra inferior móvil + safe-area) */}
       {toast && (
-        <div className="animate-toast-in fixed bottom-5 left-4 right-4 z-40 sm:left-auto sm:right-5 sm:max-w-sm">
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-toast-in fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] left-4 right-4 z-40 sm:left-auto sm:right-5 sm:max-w-sm lg:bottom-5"
+        >
           <div
             className={`flex items-start gap-3 rounded-xl border px-4 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.85)] backdrop-blur-md ${
               toast.tone === 'warning'
@@ -2455,214 +2443,176 @@ export default function LifeRpgDashboard() {
         </div>
       )}
 
-      {/* JERARQUÍA DEL DASHBOARD (ESCRITORIO Y MÓVIL):
-          1. CHICHA y progresión financiera
-          2. Dinero disponible y patrimonio neto
-          3. Ingresos y gastos
-          4. Deudas
-          5. Activos
-          6. Evolución financiera (snapshots reales)
-          7. Historial de movimientos
-          8. Estado físico y hábitos (siempre al final)
-      */}
-      <main className="mx-auto max-w-[1440px] space-y-6 px-3 py-5 sm:px-6 lg:py-7">
-        {/* 1 & 2. PERSONAJE CHICHA, PROGRESIÓN FINANCIERA, DINERO DISPONIBLE Y PATRIMONIO NETO */}
-        <HeroSection
-          profile={data.profile}
-          chichaState={derivedChichaState}
-          previewStateOverride={previewStateOverride}
-          onPreviewStateChange={setPreviewStateOverride}
-          showStatePreviewControls={showStatePreviewControls}
-          onOpenInitialSetup={() => setInitialSetupOpen(true)}
-          metrics={metrics}
-          financialHealth={financialHealth}
-          eventFeedback={eventFeedback}
+      {/* SHELL PERSISTENTE MICRO + MACRO (NAVEGACIÓN LATERAL ESCRITORIO + INFERIOR MÓVIL) */}
+      <div className="mx-auto flex w-full max-w-[1600px]">
+        <AppNavigation
+          activeSection={activeSection}
+          currentSearch={currentSearch}
+          hideMobileBar={anyModalOpen}
+          netWorth={metrics.netWorth}
+          hasNetWorth={metrics.hasFinancialData}
+          availableArs={metrics.totalLiquidityArs}
+          hasArsLiquidity={metrics.hasArsLiquidityRegistered}
+          availableUsd={metrics.totalLiquidityUsd}
+          hasUsdLiquidity={metrics.hasUsdLiquidityRegistered}
+          level={data.profile.current_level}
+          onOpenRegister={() => setRegisterSheetOpen(true)}
         />
 
-        {/* 3A. TRABAJOS ACTUALES (INDEPENDIENTE Y UBICADO ANTES DE PROYECTOS) */}
-        <JobsPanel
-          jobs={data.jobs}
-          transactions={data.transactions}
-          onSaveJob={handleSaveJob}
-          onToggleJobStatus={handleToggleJobStatus}
-          onDeleteJob={handleDeleteJob}
-          onRecordJobPayment={handleRecordJobPayment}
-        />
+        <main className="min-w-0 flex-1 px-3 py-5 pb-24 sm:px-6 lg:py-6 lg:pb-8">
+          {activeSection === 'inicio' && (
+            <InicioView
+              currentSearch={currentSearch}
+              profile={data.profile}
+              chichaState={derivedChichaState}
+              previewStateOverride={previewStateOverride}
+              onPreviewStateChange={setPreviewStateOverride}
+              showStatePreviewControls={showStatePreviewControls}
+              financialHealth={financialHealth}
+              eventFeedback={eventFeedback}
+              metrics={metrics}
+              activeDebts={activeDebts}
+              jobs={data.jobs}
+              incomeSources={data.incomeSources}
+              expenseTemplates={data.expenseTemplates}
+              recentTransactions={data.transactions}
+              onOpenRegister={() => setRegisterSheetOpen(true)}
+              onOpenInitialSetup={() => setInitialSetupOpen(true)}
+              onPayDebt={(target) => setSelectedDebt(target)}
+              onRecordJobPayment={handleRecordJobPayment}
+            />
+          )}
 
-        {/* 3B. INGRESOS FRECUENTES, PROYECTOS, GASTOS VARIABLES Y GASTOS FIJOS */}
-        <CashFlowDeck
-          totalIncome={metrics.monthlyIncome}
-          totalExpenses={metrics.monthlyExpenses}
-          hasIncomeRegistered={metrics.hasIncomeRegistered}
-          hasExpenseRegistered={metrics.hasExpenseRegistered}
-          incomeSources={data.incomeSources}
-          projects={data.projects}
-          expenseTemplates={data.expenseTemplates}
-          transactions={data.transactions}
-          onSaveIncomeSource={handleSaveIncomeSource}
-          onDeleteIncomeSource={handleDeleteIncomeSource}
-          onRecordIncomeFromSource={handleRecordIncomeFromSource}
-          onSaveProject={handleSaveProject}
-          onToggleArchiveProject={handleToggleArchiveProject}
-          onDeleteProject={handleDeleteProject}
-          onRecordIncomeForProject={handleRecordIncomeForProject}
-          onSaveExpenseTemplate={handleSaveExpenseTemplate}
-          onDeleteExpenseTemplate={handleDeleteExpenseTemplate}
-          onRecordExpenseFromTemplate={handleRecordExpenseFromTemplate}
-          onOpenCustomIncome={() =>
-            setQuickModal({ mode: 'income', targetDebt: null, prefill: null })
-          }
-          onOpenCustomExpense={() =>
-            setQuickModal({ mode: 'expense', targetDebt: null, prefill: null })
-          }
-        />
+          {activeSection === 'finanzas' && (
+            <FinanzasView
+              currentSearch={currentSearch}
+              usdArsRate={data.profile.usd_ars_rate}
+              metrics={metrics}
+              activeDebts={activeDebts}
+              incomeSources={data.incomeSources}
+              projects={data.projects}
+              jobs={data.jobs}
+              expenseTemplates={data.expenseTemplates}
+              transactions={data.transactions}
+              onOpenInitialSetup={() => setInitialSetupOpen(true)}
+              onPayDebt={(target) => setSelectedDebt(target)}
+              onSaveIncomeSource={handleSaveIncomeSource}
+              onDeleteIncomeSource={handleDeleteIncomeSource}
+              onRecordIncomeFromSource={handleRecordIncomeFromSource}
+              onSaveProject={handleSaveProject}
+              onToggleArchiveProject={handleToggleArchiveProject}
+              onDeleteProject={handleDeleteProject}
+              onRecordIncomeForProject={handleRecordIncomeForProject}
+              onRecordJobPayment={handleRecordJobPayment}
+              onSaveExpenseTemplate={handleSaveExpenseTemplate}
+              onDeleteExpenseTemplate={handleDeleteExpenseTemplate}
+              onRecordExpenseFromTemplate={handleRecordExpenseFromTemplate}
+              onOpenCustomIncome={() =>
+                setQuickModal({ mode: 'income', targetDebt: null, prefill: null })
+              }
+              onOpenCustomExpense={() =>
+                setQuickModal({ mode: 'expense', targetDebt: null, prefill: null })
+              }
+            />
+          )}
 
-        {/* 4 & 5. DEUDAS Y ACTIVOS */}
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
-          {/* 4. Deudas */}
-          <section className="space-y-4 xl:col-span-7">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff4d6d]">
-                  <CreditCard className="h-4 w-4" />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-lg font-bold tracking-tight text-white sm:text-xl">
-                      Deudas
-                    </h2>
-                    <span
-                      className={`font-mono-num rounded-md border px-2 py-0.5 text-[11px] font-bold ${
-                        orderedDebts.length > 0
-                          ? 'border-[#ff2e55]/35 bg-[#ff2e55]/10 text-[#ff5c7c]'
-                          : 'border-white/10 bg-white/[0.04] text-slate-400'
-                      }`}
-                    >
-                      {orderedDebts.length === 0
-                        ? 'Sin registrar'
-                        : `${activeDebts.length} ${activeDebts.length === 1 ? 'activa' : 'activas'}`}
-                    </span>
-                  </div>
-                  <p className="font-mono-num text-[11px] text-slate-400">
-                    Ordená manualmente por prioridad (#1 primero) arrastrando o con las flechas ·
-                    Cada pago descuenta caja y reduce saldo
-                  </p>
-                </div>
-              </div>
-
-              {activeDebts.length === 0 && data.debts.length > 0 && (
-                <div className="flex items-center gap-2 rounded-xl border border-[#00ff9d]/40 bg-[#00ff9d]/10 px-3 py-1.5 font-mono-num text-xs font-semibold text-[#00ff9d]">
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>Todas las deudas saldadas</span>
-                </div>
-              )}
-            </div>
-
-            {orderedDebts.length === 0 ? (
-              <div className="neu-panel rounded-2xl p-6 text-center">
-                <p className="font-display text-sm font-semibold text-slate-200">
-                  Sin deudas registradas
-                </p>
-                <p className="mt-1 font-mono-num text-xs text-slate-400">
-                  Deudas personales, tarjetas de crédito y préstamos comienzan vacíos. Sumalos en el
-                  orden que prefieras.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setQuickModal({ mode: 'debt', targetDebt: null })}
-                  className="font-mono-num mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#ff2e55]/40 bg-[#ff2e55]/12 px-4 py-2 text-xs font-semibold text-[#ff6b85] transition hover:border-[#ff2e55] hover:bg-[#ff2e55]/20 hover:text-white"
-                >
-                  + Registrar deuda
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {activeDebts.length > 0 && (
-                  <div data-testid="active-debts-list" className="space-y-3.5">
-                    {activeDebts.map((debt, index) => (
-                      <DebtCard
-                        key={debt.id}
-                        debt={debt}
-                        priorityIndex={index}
-                        totalActiveCount={activeDebts.length}
-                        isDragging={draggingDebtId === debt.id}
-                        isDragTarget={dragOverDebtId === debt.id && draggingDebtId !== debt.id}
-                        onMoveUp={(id) => handleMoveDebtPriority(id, -1)}
-                        onMoveDown={(id) => handleMoveDebtPriority(id, 1)}
-                        onDragStartDebt={(id) => setDraggingDebtId(id)}
-                        onDragOverDebt={(id) => setDragOverDebtId(id)}
-                        onDropDebt={handleDropDebtPriority}
-                        onDragEndDebt={() => {
-                          setDraggingDebtId(null)
-                          setDragOverDebtId(null)
-                        }}
-                        onPayDebt={(target) => setSelectedDebt(target)}
-                        onIncreaseDebt={(target) =>
-                          setQuickModal({ mode: 'debt-increase', targetDebt: target })
-                        }
-                        paymentEffect={paymentEffect}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {paidDebts.length > 0 && (
-                  <div data-testid="paid-debts-list" className="space-y-3 pt-1">
-                    <div className="flex items-center gap-2 font-mono-num text-[11px] uppercase tracking-wider text-slate-500">
-                      <span>Deudas canceladas ({paidDebts.length})</span>
-                      <span className="h-px flex-1 bg-white/[0.06]" />
-                    </div>
-                    {paidDebts.map((debt) => (
-                      <DebtCard
-                        key={debt.id}
-                        debt={debt}
-                        onPayDebt={(target) => setSelectedDebt(target)}
-                        onIncreaseDebt={(target) =>
-                          setQuickModal({ mode: 'debt-increase', targetDebt: target })
-                        }
-                        paymentEffect={paymentEffect}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* 5. Activos */}
-          <div className="xl:col-span-5">
-            <AssetsPanel
+          {activeSection === 'mi-mundo' && (
+            <MiMundoView
+              currentSearch={currentSearch}
+              profile={data.profile}
+              chichaState={derivedChichaState}
+              previewStateOverride={previewStateOverride}
+              onPreviewStateChange={setPreviewStateOverride}
+              showStatePreviewControls={showStatePreviewControls}
+              eventFeedback={eventFeedback}
+              metrics={metrics}
+              progression={data.progression}
+              debts={data.debts}
+              activeDebts={activeDebts}
+              paidDebts={paidDebts}
               assets={data.assets}
-              totalAssets={metrics.totalAssets}
+              jobs={data.jobs}
+              projects={data.projects}
+              transactions={data.transactions}
+              physical={data.physical}
+              energyPct={energyPct}
+              customHabits={data.customHabits}
+              draggingDebtId={draggingDebtId}
+              dragOverDebtId={dragOverDebtId}
+              paymentEffect={paymentEffect}
+              openJobFormNonce={openJobFormNonce}
+              openProjectFormNonce={openProjectFormNonce}
+              onConsumeJobFormNonce={() => setOpenJobFormNonce(0)}
+              onConsumeProjectFormNonce={() => setOpenProjectFormNonce(0)}
+              onMoveDebtUp={(id) => handleMoveDebtPriority(id, -1)}
+              onMoveDebtDown={(id) => handleMoveDebtPriority(id, 1)}
+              onDragStartDebt={(id) => setDraggingDebtId(id)}
+              onDragOverDebt={(id) => setDragOverDebtId(id)}
+              onDropDebt={handleDropDebtPriority}
+              onDragEndDebt={() => {
+                setDraggingDebtId(null)
+                setDragOverDebtId(null)
+              }}
+              onPayDebt={(target) => setSelectedDebt(target)}
+              onIncreaseDebt={(target) =>
+                setQuickModal({ mode: 'debt-increase', targetDebt: target })
+              }
+              onOpenAddDebt={() => setQuickModal({ mode: 'debt', targetDebt: null })}
               onOpenAddAsset={() => setQuickModal({ mode: 'asset', targetDebt: null })}
               onUpdateAssetValue={handleUpdateAssetValue}
               onDeleteAsset={handleDeleteAsset}
+              onSaveJob={handleSaveJob}
+              onToggleJobStatus={handleToggleJobStatus}
+              onDeleteJob={handleDeleteJob}
+              onRecordJobPayment={handleRecordJobPayment}
+              onSaveProject={handleSaveProject}
+              onToggleArchiveProject={handleToggleArchiveProject}
+              onDeleteProject={handleDeleteProject}
+              onRecordIncomeForProject={handleRecordIncomeForProject}
+              onSaveCustomHabit={handleSaveCustomHabit}
+              onDeleteCustomHabit={handleDeleteCustomHabit}
+              onTriggerCustomHabit={handleTriggerCustomHabit}
+              onResetWeek={handleResetWeek}
+              onUpdateWeight={handleUpdateWeight}
             />
-          </div>
-        </div>
+          )}
+        </main>
+      </div>
 
-        {/* 6 & 7. EVOLUCIÓN FINANCIERA E HISTORIAL DE MOVIMIENTOS */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-7">
-            <ProgressionChart data={data.progression} />
-          </div>
-          <div className="lg:col-span-5">
-            <MovementLog entries={data.transactions} />
-          </div>
-        </div>
-
-        {/* 8. ESTADO FÍSICO Y HÁBITOS (SIEMPRE AL FINAL) */}
-        <PhysicalStatusPanel
-          physical={data.physical}
-          energyPct={energyPct}
-          customHabits={data.customHabits}
-          onSaveCustomHabit={handleSaveCustomHabit}
-          onDeleteCustomHabit={handleDeleteCustomHabit}
-          onTriggerCustomHabit={handleTriggerCustomHabit}
-          onResetWeek={handleResetWeek}
-          onUpdateWeight={handleUpdateWeight}
-        />
-      </main>
+      {/* MENÚ GLOBAL CENTRALIZADO REGISTRAR (+) */}
+      <QuickRegisterSheet
+        open={registerSheetOpen}
+        activeDebts={activeDebts}
+        activeJobs={activeJobs}
+        activeProjects={activeProjects}
+        customHabits={data.customHabits}
+        onClose={() => setRegisterSheetOpen(false)}
+        onOpenIncome={() => setQuickModal({ mode: 'income', targetDebt: null, prefill: null })}
+        onOpenExpense={() => setQuickModal({ mode: 'expense', targetDebt: null, prefill: null })}
+        onOpenPayDebt={(target) => setSelectedDebt(target)}
+        onOpenInitialSetup={() => setInitialSetupOpen(true)}
+        onRecordJobPayment={handleRecordJobPayment}
+        onRecordProjectIncome={handleRecordIncomeForProject}
+        onOpenAddAssetInitial={() =>
+          setQuickModal({ mode: 'asset', targetDebt: null, prefill: { assetFunding: 'initial' } })
+        }
+        onOpenBuyAsset={() =>
+          setQuickModal({ mode: 'asset', targetDebt: null, prefill: { assetFunding: 'bank' } })
+        }
+        onOpenAddDebt={() => setQuickModal({ mode: 'debt', targetDebt: null, prefill: null })}
+        onOpenAddJob={() => {
+          setOpenJobFormNonce((n) => n + 1)
+          router.push(buildAppRouteHref('mi-mundo', currentSearch, 'trabajos'))
+        }}
+        onOpenAddProject={() => {
+          setOpenProjectFormNonce((n) => n + 1)
+          router.push(buildAppRouteHref('mi-mundo', currentSearch, 'proyectos'))
+        }}
+        onTriggerHabit={handleTriggerCustomHabit}
+        onGoToHabits={() => {
+          router.push(buildAppRouteHref('mi-mundo', currentSearch, 'habitos'))
+        }}
+      />
 
       <InitialSetupModal
         open={initialSetupOpen}

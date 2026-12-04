@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Banknote, Landmark, Save, Wallet, X } from 'lucide-react'
 import {
   formatArs,
@@ -8,6 +8,36 @@ import {
   hasRegisteredUsdArsRate,
   isRegisteredNumber,
 } from '@/lib/rpgLogic'
+
+export function sanitizeSignedDecimalInput(raw: string): string {
+  const trimmed = raw.trim()
+  const negative = trimmed.startsWith('-')
+  const cleaned = trimmed.replace(/[^\d.,]/g, '').replace(/,/g, '.')
+  const parts = cleaned.split('.')
+  const normalized =
+    parts.length > 1 ? `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}` : parts[0]
+  if (!normalized) return negative ? '-' : ''
+  return negative ? `-${normalized}` : normalized
+}
+
+export function sanitizePositiveDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^\d.,]/g, '').replace(/,/g, '.')
+  const parts = cleaned.split('.')
+  return parts.length > 1 ? `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}` : parts[0]
+}
+
+export function parseNullableSignedNumber(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') return null
+  const n = Number(trimmed)
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null
+}
+
+function formatInitialNumber(value: number | null): string {
+  if (!isRegisteredNumber(value)) return ''
+  const rounded = Math.round(Number(value) * 100) / 100
+  return String(rounded)
+}
 
 interface InitialSetupModalProps {
   open: boolean
@@ -51,45 +81,43 @@ export default function InitialSetupModal({
   const [cashArsRaw, setCashArsRaw] = useState('')
   const [bankUsdRaw, setBankUsdRaw] = useState('')
   const [cashUsdRaw, setCashUsdRaw] = useState('')
+  const dialogRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
-    setRateRaw(hasRegisteredUsdArsRate(initialRate) ? String(Math.round(Number(initialRate))) : '')
-    setBankArsRaw(
-      isRegisteredNumber(initialBankArs) ? String(Math.round(Number(initialBankArs))) : '',
-    )
-    setCashArsRaw(
-      isRegisteredNumber(initialCashArs) ? String(Math.round(Number(initialCashArs))) : '',
-    )
-    setBankUsdRaw(
-      isRegisteredNumber(initialBankUsd) ? String(Math.round(Number(initialBankUsd))) : '',
-    )
-    setCashUsdRaw(
-      isRegisteredNumber(initialCashUsd) ? String(Math.round(Number(initialCashUsd))) : '',
-    )
+    setRateRaw(hasRegisteredUsdArsRate(initialRate) ? formatInitialNumber(initialRate) : '')
+    setBankArsRaw(formatInitialNumber(initialBankArs))
+    setCashArsRaw(formatInitialNumber(initialCashArs))
+    setBankUsdRaw(formatInitialNumber(initialBankUsd))
+    setCashUsdRaw(formatInitialNumber(initialCashUsd))
   }, [open, initialBankArs, initialCashArs, initialBankUsd, initialCashUsd, initialRate])
 
   useEffect(() => {
     if (!open) return
+    const previousActive =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKey)
+      previousActive?.focus()
+    }
   }, [open, onClose])
 
   if (!open) return null
 
-  const cleanNum = (v: string) => Number(v.replace(/[^\d]/g, '')) || 0
-  const parseNullable = (v: string): number | null => (v.trim() === '' ? null : cleanNum(v))
+  const parsedRate = parseNullableSignedNumber(rateRaw)
+  const usdArsRate = parsedRate !== null && parsedRate > 0 ? parsedRate : null
 
-  const hasRateInput = rateRaw.trim() !== '' && cleanNum(rateRaw) > 0
-  const usdArsRate = hasRateInput ? cleanNum(rateRaw) : null
-
-  const bankArs = parseNullable(bankArsRaw)
-  const cashArs = parseNullable(cashArsRaw)
-  const bankUsd = parseNullable(bankUsdRaw)
-  const cashUsd = parseNullable(cashUsdRaw)
+  const bankArs = parseNullableSignedNumber(bankArsRaw)
+  const cashArs = parseNullableSignedNumber(cashArsRaw)
+  const bankUsd = parseNullableSignedNumber(bankUsdRaw)
+  const cashUsd = parseNullableSignedNumber(cashUsdRaw)
 
   const hasArs = bankArs !== null || cashArs !== null
   const hasUsd = bankUsd !== null || cashUsd !== null
@@ -129,11 +157,15 @@ export default function InitialSetupModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
       onClick={onClose}
     >
       <div
-        className="neu-panel relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/10 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Saldos disponibles y cotización"
+        className="neu-panel relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/10 p-4 shadow-[0_24px_80px_rgba(0,0,0,0.85)] sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-sky-400 via-[#00e5ff] to-[#00ff9d]" />
@@ -190,11 +222,11 @@ export default function InitialSetupModal({
                   </span>
                   <input
                     type="text"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     data-testid="setup-bank-ars"
                     aria-label="Banco ARS"
-                    value={bankArsRaw !== '' ? cleanNum(bankArsRaw).toLocaleString('es-AR') : ''}
-                    onChange={(e) => setBankArsRaw(e.target.value.replace(/[^\d]/g, ''))}
+                    value={bankArsRaw}
+                    onChange={(e) => setBankArsRaw(sanitizeSignedDecimalInput(e.target.value))}
                     placeholder="Sin registrar"
                     className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-8 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-sky-400/70"
                   />
@@ -212,11 +244,11 @@ export default function InitialSetupModal({
                   </span>
                   <input
                     type="text"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     data-testid="setup-cash-ars"
                     aria-label="Efectivo ARS"
-                    value={cashArsRaw !== '' ? cleanNum(cashArsRaw).toLocaleString('es-AR') : ''}
-                    onChange={(e) => setCashArsRaw(e.target.value.replace(/[^\d]/g, ''))}
+                    value={cashArsRaw}
+                    onChange={(e) => setCashArsRaw(sanitizeSignedDecimalInput(e.target.value))}
                     placeholder="Sin registrar"
                     className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-8 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-sky-400/70"
                   />
@@ -227,7 +259,7 @@ export default function InitialSetupModal({
 
           {/* Bloque 2: Dólares estadounidenses (USD) */}
           <div className="space-y-2 rounded-xl border border-[#00ff9d]/25 bg-[#00ff9d]/[0.04] p-3.5">
-            <div className="flex items-center justify-between font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#00ff9d]">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#00ff9d]">
               <span>Dólares estadounidenses · USD</span>
               <span className={totalUsd !== null ? 'text-emerald-200' : 'text-slate-500'}>
                 {totalUsd !== null ? formatUsd(totalUsd) : 'Sin registrar'}
@@ -245,11 +277,11 @@ export default function InitialSetupModal({
                   </span>
                   <input
                     type="text"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     data-testid="setup-bank-usd"
                     aria-label="Banco USD"
-                    value={bankUsdRaw !== '' ? cleanNum(bankUsdRaw).toLocaleString('es-AR') : ''}
-                    onChange={(e) => setBankUsdRaw(e.target.value.replace(/[^\d]/g, ''))}
+                    value={bankUsdRaw}
+                    onChange={(e) => setBankUsdRaw(sanitizeSignedDecimalInput(e.target.value))}
                     placeholder="Sin registrar"
                     className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00ff9d]/70"
                   />
@@ -267,11 +299,11 @@ export default function InitialSetupModal({
                   </span>
                   <input
                     type="text"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     data-testid="setup-cash-usd"
                     aria-label="Efectivo USD"
-                    value={cashUsdRaw !== '' ? cleanNum(cashUsdRaw).toLocaleString('es-AR') : ''}
-                    onChange={(e) => setCashUsdRaw(e.target.value.replace(/[^\d]/g, ''))}
+                    value={cashUsdRaw}
+                    onChange={(e) => setCashUsdRaw(sanitizeSignedDecimalInput(e.target.value))}
                     placeholder="Sin registrar"
                     className="font-mono-num w-full rounded-xl border border-white/10 bg-[#0c0e13] py-2.5 pl-12 pr-3 text-right text-sm font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00ff9d]/70"
                   />
@@ -289,21 +321,21 @@ export default function InitialSetupModal({
               >
                 Cotización manual USD/ARS (opcional)
               </label>
-              <span className="font-mono-num text-[10px] text-slate-500">
+              <span className="font-mono-num text-[10px] text-slate-400">
                 Solo para calcular el equivalente consolidado en USD
               </span>
             </div>
             <div className="relative w-36">
-              <span className="font-mono-num pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-500">
+              <span className="font-mono-num pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">
                 ARS
               </span>
               <input
                 id="setup-rate"
                 data-testid="setup-usd-ars-rate"
                 type="text"
-                inputMode="numeric"
-                value={rateRaw ? cleanNum(rateRaw).toLocaleString('es-AR') : ''}
-                onChange={(e) => setRateRaw(e.target.value.replace(/[^\d]/g, ''))}
+                inputMode="decimal"
+                value={rateRaw}
+                onChange={(e) => setRateRaw(sanitizePositiveDecimalInput(e.target.value))}
                 placeholder="Sin registrar"
                 className="font-mono-num w-full rounded-lg border border-white/10 bg-[#0b0d12] py-1.5 pl-10 pr-2.5 text-right text-xs font-bold text-white placeholder:text-slate-600 outline-none focus:border-[#00e5ff]/60"
               />

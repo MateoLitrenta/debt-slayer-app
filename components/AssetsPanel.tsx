@@ -176,6 +176,7 @@ export default function AssetsPanel({
                         onClick={() => commitEdit(asset.id)}
                         className="cursor-pointer rounded-md bg-[#00ff9d]/20 p-1 text-[#00ff9d] hover:bg-[#00ff9d]/30"
                         title="Guardar"
+                        aria-label={`Guardar valuación de ${asset.name}`}
                       >
                         <Check className="h-3.5 w-3.5" />
                       </button>
@@ -184,6 +185,7 @@ export default function AssetsPanel({
                         onClick={() => setEditingId(null)}
                         className="cursor-pointer rounded-md bg-white/5 p-1 text-slate-400 hover:text-white"
                         title="Cancelar"
+                        aria-label={`Cancelar edición de ${asset.name}`}
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -198,6 +200,7 @@ export default function AssetsPanel({
                           type="button"
                           onClick={() => startEdit(asset)}
                           title="Editar valuación"
+                          aria-label={`Editar valuación de ${asset.name}`}
                           className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-[#00e5ff]"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -206,7 +209,8 @@ export default function AssetsPanel({
                           type="button"
                           onClick={() => onDeleteAsset(asset.id)}
                           title="Quitar activo"
-                          className="cursor-pointer rounded-md p-1 text-slate-500 transition hover:bg-[#ff2e55]/15 hover:text-[#ff4d6d]"
+                          aria-label={`Quitar activo ${asset.name}`}
+                          className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-[#ff2e55]/15 hover:text-[#ff4d6d]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

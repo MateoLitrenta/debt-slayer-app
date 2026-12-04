@@ -164,7 +164,7 @@ export default function DebtCard({
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div className="min-w-0 flex-1 space-y-3.5 pl-1.5">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 sm:gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3">
               {/* Controles de orden manual (arrastre + teclado + subir/bajar) */}
               {!isPaidOff && (
                 <div className="flex shrink-0 flex-col items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#11141c] p-1">

@@ -454,15 +454,49 @@ export function computeLifeMetrics(
   const hasExpenseRegistered = monthExpenseTxs.length > 0
   const hasMonthlyFlowRegistered = hasIncomeRegistered || hasExpenseRegistered
 
-  const monthlyIncome =
-    Math.round(
-      monthIncomeTxs.reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0) * 100,
-    ) / 100
+  let monthlyIncomeRaw = 0
+  let monthlyIncomeArsUnconvertedRaw = 0
+  for (const tx of monthIncomeTxs) {
+    const amountUsd = Math.max(0, Number(tx.amount) || 0)
+    const origArs =
+      tx.currency === 'ARS' && isRegisteredNumber(tx.original_amount)
+        ? Math.max(0, Number(tx.original_amount))
+        : 0
+    if (amountUsd > 0) {
+      monthlyIncomeRaw += amountUsd
+    } else if (origArs > 0) {
+      if (effectiveRate !== null) {
+        monthlyIncomeRaw += origArs / effectiveRate
+      } else {
+        monthlyIncomeArsUnconvertedRaw += origArs
+      }
+    }
+  }
+  const monthlyIncome = Math.round(monthlyIncomeRaw * 100) / 100
+  const monthlyIncomeArsUnconverted = Math.round(monthlyIncomeArsUnconvertedRaw * 100) / 100
 
-  const monthlyExpenses =
-    Math.round(
-      monthExpenseTxs.reduce((sum, tx) => sum + Math.max(0, Number(tx.amount) || 0), 0) * 100,
-    ) / 100
+  let monthlyExpensesRaw = 0
+  let monthlyExpensesArsUnconvertedRaw = 0
+  for (const tx of monthExpenseTxs) {
+    const amountUsd = Math.max(0, Number(tx.amount) || 0)
+    const origArs =
+      tx.currency === 'ARS' && isRegisteredNumber(tx.original_amount)
+        ? Math.max(0, Number(tx.original_amount))
+        : 0
+    if (amountUsd > 0) {
+      monthlyExpensesRaw += amountUsd
+    } else if (origArs > 0) {
+      if (effectiveRate !== null) {
+        monthlyExpensesRaw += origArs / effectiveRate
+      } else {
+        monthlyExpensesArsUnconvertedRaw += origArs
+      }
+    }
+  }
+  const monthlyExpenses = Math.round(monthlyExpensesRaw * 100) / 100
+  const monthlyExpensesArsUnconverted = Math.round(monthlyExpensesArsUnconvertedRaw * 100) / 100
+  const monthlyIncomePendingRate = monthlyIncomeArsUnconverted > 0
+  const monthlyExpensesPendingRate = monthlyExpensesArsUnconverted > 0
 
   const monthlyNetFlow = Math.round((monthlyIncome - monthlyExpenses) * 100) / 100
 
@@ -535,6 +569,10 @@ export function computeLifeMetrics(
     totalExpenses: monthlyExpenses,
     monthlyIncome,
     monthlyExpenses,
+    monthlyIncomeArsUnconverted,
+    monthlyExpensesArsUnconverted,
+    monthlyIncomePendingRate,
+    monthlyExpensesPendingRate,
     monthlyNetFlow,
     totalDebt,
     availableMoney,
@@ -814,6 +852,27 @@ export function formatLogTime(isoString: string): string {
   }
 }
 
+export function formatLogDateTime(isoString: string): string {
+  try {
+    const date = new Date(isoString)
+    if (Number.isNaN(date.getTime())) return 'SYS'
+    const datePart = date.toLocaleDateString('es-AR', {
+      day: '2-digit',
+      month: '2-digit',
+      timeZone: 'America/Argentina/Buenos_Aires',
+    })
+    const timePart = date.toLocaleTimeString('es-AR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'America/Argentina/Buenos_Aires',
+    })
+    return `${datePart} ${timePart}`
+  } catch {
+    return 'SYS'
+  }
+}
+
 export function formatSnapshotDateLabel(isoDate: string): string {
   const [y, m, d] = isoDate.split('-')
   if (!y || !m || !d) return isoDate
@@ -913,9 +972,12 @@ export interface UpcomingJobPayDate {
   employer: string
   roleTitle: string
   payDay: number
+  effectiveDay: number
+  nextDateIso: string
   daysUntil: number
   amount: number
   currency: CurrencyCode
+  status: 'previsto'
 }
 
 export function computeJobsSummary(jobs: UserJobRow[], referenceDate: Date = new Date()) {
@@ -941,30 +1003,42 @@ export function computeJobsSummary(jobs: UserJobRow[], referenceDate: Date = new
   monthlyEstimatedArs = Math.round(monthlyEstimatedArs * 100) / 100
   monthlyEstimatedUsd = Math.round(monthlyEstimatedUsd * 100) / 100
 
-  const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
+  const refYear = referenceDate.getFullYear()
+  const refMonth = referenceDate.getMonth()
+  const refDay = referenceDate.getDate()
+  const todayUtc = Date.UTC(refYear, refMonth, refDay)
   const upcomingPayDates: UpcomingJobPayDate[] = []
 
   for (const job of activeJobs) {
     const rawDay = Number(job.pay_day)
     if (!Number.isInteger(rawDay) || rawDay < 1 || rawDay > 31) continue
-    const year = today.getFullYear()
-    const month = today.getMonth()
-    const daysInThisMonth = new Date(year, month + 1, 0).getDate()
-    const clampedThisMonth = Math.min(rawDay, daysInThisMonth)
-    let nextDate = new Date(year, month, clampedThisMonth)
-    if (nextDate.getTime() < today.getTime()) {
-      const daysInNextMonth = new Date(year, month + 2, 0).getDate()
-      nextDate = new Date(year, month + 1, Math.min(rawDay, daysInNextMonth))
+    const daysInCurrent = new Date(Date.UTC(refYear, refMonth + 1, 0)).getUTCDate()
+    let nextYear = refYear
+    let nextMonth = refMonth
+    let effectiveDay = Math.min(rawDay, daysInCurrent)
+
+    if (effectiveDay < refDay) {
+      nextYear = refMonth === 11 ? refYear + 1 : refYear
+      nextMonth = refMonth === 11 ? 0 : refMonth + 1
+      const daysInNext = new Date(Date.UTC(nextYear, nextMonth + 1, 0)).getUTCDate()
+      effectiveDay = Math.min(rawDay, daysInNext)
     }
-    const daysUntil = Math.round((nextDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+
+    const nextUtc = Date.UTC(nextYear, nextMonth, effectiveDay)
+    const daysUntil = Math.max(0, Math.round((nextUtc - todayUtc) / 86_400_000))
+    const nextDateIso = `${nextYear}-${String(nextMonth + 1).padStart(2, '0')}-${String(effectiveDay).padStart(2, '0')}`
+
     upcomingPayDates.push({
       jobId: job.id,
       employer: job.employer,
       roleTitle: job.role_title,
       payDay: rawDay,
+      effectiveDay,
+      nextDateIso,
       daysUntil,
       amount: Number(job.expected_salary) || 0,
       currency: job.currency,
+      status: 'previsto',
     })
   }
 

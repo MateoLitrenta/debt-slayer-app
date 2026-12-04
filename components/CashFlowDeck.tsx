@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import {
   Archive,
+  Briefcase,
   CalendarClock,
   Check,
   FolderKanban,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react'
 import {
   calculateProjectIncomeUsd,
+  formatArs,
   formatCurrencyAmount,
   formatFrequencyLabel,
   formatUsd,
@@ -27,6 +29,7 @@ import type {
   IncomeSourceRow,
   RecurrenceFrequency,
   TransactionRow,
+  UserJobRow,
   UserProjectRow,
 } from '@/types/database'
 
@@ -48,12 +51,17 @@ const FIXED_EXPENSE_FREQUENCIES: RecurrenceFrequency[] = [
 interface CashFlowDeckProps {
   totalIncome: number
   totalExpenses: number
+  monthlyIncomeArsUnconverted?: number
+  monthlyExpensesArsUnconverted?: number
   hasIncomeRegistered: boolean
   hasExpenseRegistered: boolean
   incomeSources: IncomeSourceRow[]
   projects: UserProjectRow[]
+  jobs?: UserJobRow[]
   expenseTemplates: ExpenseTemplateRow[]
   transactions: TransactionRow[]
+  showProjects?: boolean
+  onRecordJobPayment?: (job: UserJobRow) => void
   onSaveIncomeSource: (
     payload: {
       id?: string
@@ -90,12 +98,17 @@ interface CashFlowDeckProps {
 export default function CashFlowDeck({
   totalIncome,
   totalExpenses,
+  monthlyIncomeArsUnconverted = 0,
+  monthlyExpensesArsUnconverted = 0,
   hasIncomeRegistered,
   hasExpenseRegistered,
   incomeSources,
   projects,
+  jobs = [],
   expenseTemplates,
   transactions,
+  showProjects = true,
+  onRecordJobPayment,
   onSaveIncomeSource,
   onDeleteIncomeSource,
   onRecordIncomeFromSource,
@@ -305,7 +318,13 @@ export default function CashFlowDeck({
                         : 'border-white/10 bg-white/[0.04] text-slate-400'
                     }`}
                   >
-                    {hasIncomeRegistered ? `+${formatUsd(totalIncome)}` : 'Sin registrar'}
+                    {hasIncomeRegistered
+                      ? monthlyIncomeArsUnconverted > 0 && totalIncome === 0
+                        ? `+${formatArs(monthlyIncomeArsUnconverted)} (sin TC)`
+                        : monthlyIncomeArsUnconverted > 0
+                          ? `+${formatUsd(totalIncome)} + ${formatArs(monthlyIncomeArsUnconverted)}`
+                          : `+${formatUsd(totalIncome)}`
+                      : 'Sin registrar'}
                   </span>
                 </div>
                 <p className="font-mono-num text-[11px] text-slate-400">
@@ -475,7 +494,8 @@ export default function CashFlowDeck({
           )}
         </div>
 
-        {/* 3B. PROYECTOS PERSONALIZADOS */}
+        {/* 3B. PROYECTOS PERSONALIZADOS O ACCESO A COBROS LABORALES Y DE PROYECTOS (EN FINANZAS MICRO) */}
+        {showProjects ? (
         <div className="neu-panel relative overflow-hidden rounded-2xl p-5">
           <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#00e5ff] via-purple-400 to-transparent opacity-80" />
 
@@ -680,6 +700,105 @@ export default function CashFlowDeck({
             </div>
           )}
         </div>
+        ) : (
+          <div className="neu-panel relative overflow-hidden rounded-2xl p-5">
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#00e5ff] via-[#00ff9d] to-transparent opacity-75" />
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#00e5ff]/35 bg-[#00e5ff]/10 text-[#00e5ff]">
+                  <Briefcase className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-white">
+                    Cobros laborales y de proyectos
+                  </h2>
+                  <p className="font-mono-num text-[11px] text-slate-400">
+                    Accesos rápidos desde Finanzas · Gestión completa en Mi mundo → Carrera
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {jobs.filter((j) => j.status === 'active').length === 0 && activeProjects.length === 0 ? (
+              <div className="neu-inset rounded-xl px-4 py-5 text-center font-mono-num text-[11px] text-slate-400">
+                Todavía no cargaste trabajos ni proyectos activos. Podés agregarlos desde{' '}
+                <strong className="text-slate-200">Registrar (+)</strong> o en{' '}
+                <strong className="text-slate-200">Mi mundo</strong>.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {jobs.filter((j) => j.status === 'active').length > 0 && onRecordJobPayment && (
+                  <div className="space-y-2">
+                    <div className="font-mono-num text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Trabajos activos (esperado → registrar cobro)
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {jobs
+                        .filter((j) => j.status === 'active')
+                        .map((job) => (
+                          <div
+                            key={job.id}
+                            className="neu-inset flex items-center justify-between gap-2 rounded-xl px-3 py-2.5"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-bold text-white">
+                                {job.employer}
+                              </div>
+                              <div className="font-mono-num text-[10px] text-slate-400">
+                                Esperado: {formatCurrencyAmount(job.expected_salary, job.currency)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onRecordJobPayment(job)}
+                              className="font-mono-num shrink-0 cursor-pointer rounded-lg border border-[#00ff9d]/45 bg-[#00ff9d]/12 px-2.5 py-1.5 text-[10px] font-bold text-[#00ff9d] transition hover:border-[#00ff9d] hover:bg-[#00ff9d]/22"
+                            >
+                              Cobrar
+                            </button>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeProjects.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="font-mono-num text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Proyectos activos (cobros confirmados)
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {activeProjects.map((project) => {
+                        const generatedUsd = calculateProjectIncomeUsd(project.id, transactions)
+                        return (
+                          <div
+                            key={project.id}
+                            className="neu-inset flex items-center justify-between gap-2 rounded-xl px-3 py-2.5"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-bold text-white">
+                                {project.name}
+                              </div>
+                              <div className="font-mono-num text-[10px] text-slate-400">
+                                Cobrado: {generatedUsd > 0 ? formatUsd(generatedUsd) : 'Sin cobros'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onRecordIncomeForProject(project)}
+                              className="font-mono-num shrink-0 cursor-pointer rounded-lg border border-[#00e5ff]/45 bg-[#00e5ff]/12 px-2.5 py-1.5 text-[10px] font-bold text-[#00e5ff] transition hover:border-[#00e5ff] hover:bg-[#00e5ff]/22"
+                            >
+                              + Ingreso
+                            </button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* COLUMNA DERECHA: GASTOS VARIABLES (ACCESOS RÁPIDOS) Y GASTOS FIJOS */}
@@ -705,7 +824,13 @@ export default function CashFlowDeck({
                         : 'border-white/10 bg-white/[0.04] text-slate-400'
                     }`}
                   >
-                    {hasExpenseRegistered ? `-${formatUsd(totalExpenses)}` : 'Sin registrar'}
+                    {hasExpenseRegistered
+                      ? monthlyExpensesArsUnconverted > 0 && totalExpenses === 0
+                        ? `-${formatArs(monthlyExpensesArsUnconverted)} (sin TC)`
+                        : monthlyExpensesArsUnconverted > 0
+                          ? `-${formatUsd(totalExpenses)} + ${formatArs(monthlyExpensesArsUnconverted)}`
+                          : `-${formatUsd(totalExpenses)}`
+                      : 'Sin registrar'}
                   </span>
                 </div>
                 <p className="font-mono-num text-[11px] text-slate-400">
@@ -759,7 +884,7 @@ export default function CashFlowDeck({
                 aria-label="Nombre de acceso rápido de gasto"
                 className="w-full rounded-lg border border-white/10 bg-[#0b0d12] px-3 py-2 text-xs text-white placeholder:text-slate-600 outline-none focus:border-[#ff2e55]/60"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="flex gap-1.5">
                   <input
                     type="text"
@@ -930,7 +1055,7 @@ export default function CashFlowDeck({
                 aria-label="Nombre de gasto fijo"
                 className="w-full rounded-lg border border-white/10 bg-[#0b0d12] px-3 py-2 text-xs text-white placeholder:text-slate-600 outline-none focus:border-amber-400/60"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="flex gap-1.5">
                   <input
                     type="text"

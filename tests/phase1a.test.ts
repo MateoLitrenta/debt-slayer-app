@@ -124,23 +124,23 @@ test('La UI reemplaza la terminología de videojuego legada por términos financ
   }
 })
 
-test('Estado físico y hábitos se ubica completamente al final del dashboard', () => {
-  const dashboardPath = path.resolve(process.cwd(), 'components/LifeRpgDashboard.tsx')
-  const content = fs.readFileSync(dashboardPath, 'utf8')
+test('Estado físico y hábitos se ubica completamente al final de Mi mundo (MACRO)', () => {
+  const miMundoPath = path.resolve(process.cwd(), 'components/views/MiMundoView.tsx')
+  const content = fs.readFileSync(miMundoPath, 'utf8')
 
-  const heroPos = content.indexOf('<HeroSection')
-  const cashFlowPos = content.indexOf('<CashFlowDeck')
+  const chichaPos = content.indexOf('<ChichaStage')
+  const chartPos = content.indexOf('<ProgressionChart')
   const debtPos = content.indexOf('<DebtCard')
   const assetsPos = content.indexOf('<AssetsPanel')
-  const chartPos = content.indexOf('<ProgressionChart')
-  const logPos = content.indexOf('<MovementLog')
+  const jobsPos = content.indexOf('<JobsPanel')
+  const projectsPos = content.indexOf('<ProjectsPanel')
   const physicalPos = content.indexOf('<PhysicalStatusPanel')
 
-  assert.ok(heroPos > 0 && cashFlowPos > heroPos)
-  assert.ok(debtPos > cashFlowPos && assetsPos > debtPos)
-  assert.ok(chartPos > assetsPos && logPos > chartPos)
+  assert.ok(chichaPos > 0 && chartPos > chichaPos)
+  assert.ok(debtPos > chartPos && assetsPos > debtPos)
+  assert.ok(jobsPos > assetsPos && projectsPos > jobsPos)
   assert.ok(
-    physicalPos > logPos,
-    'PhysicalStatusPanel debe renderizarse después de ProgressionChart y MovementLog',
+    physicalPos > projectsPos,
+    'PhysicalStatusPanel debe renderizarse al final de MiMundoView, después de finanzas, deudas, activos y carrera',
   )
 })

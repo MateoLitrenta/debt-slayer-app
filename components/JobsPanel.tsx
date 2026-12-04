@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Briefcase,
   CalendarClock,
@@ -63,6 +63,8 @@ export interface SaveJobPayload {
 interface JobsPanelProps {
   jobs: UserJobRow[]
   transactions: TransactionRow[]
+  openFormNonce?: number
+  onConsumeOpenFormNonce?: () => void
   onSaveJob: (payload: SaveJobPayload) => void
   onToggleJobStatus: (job: UserJobRow) => void
   onDeleteJob: (jobId: string) => void
@@ -72,6 +74,8 @@ interface JobsPanelProps {
 export default function JobsPanel({
   jobs,
   transactions,
+  openFormNonce = 0,
+  onConsumeOpenFormNonce,
   onSaveJob,
   onToggleJobStatus,
   onDeleteJob,
@@ -124,6 +128,13 @@ export default function JobsPanel({
     setNotes('')
     setFormOpen(true)
   }
+
+  useEffect(() => {
+    if (openFormNonce > 0) {
+      openNewForm()
+      onConsumeOpenFormNonce?.()
+    }
+  }, [openFormNonce, onConsumeOpenFormNonce])
 
   const openEditForm = (job: UserJobRow) => {
     setEditingJobId(job.id)
@@ -404,7 +415,7 @@ export default function JobsPanel({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 <label className="font-mono-num mb-1 block text-[10px] uppercase tracking-wider text-slate-400">
                   Día cobro (1-31)

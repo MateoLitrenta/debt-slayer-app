@@ -10,12 +10,12 @@ Respaldo completo y recuperable exportado fuera del repositorio (`backup_vgrlkbl
 
 | Tabla | Cantidad de filas | Detalle auditado |
 | --- | :---: | --- |
-| `profiles` | 1 | `CHICHA`, Nivel 1, **400 XP**, `bank_balance_usd = 0`, `cash_balance_usd = 0`, `usd_ars_rate = NULL`, `net_worth = -19982.43` |
-| `debts` | 7 | 5 deudas en `USD` y 2 deudas registradas originalmente en `ARS` (total consolidado `US\$ 21.982,43`) |
-| `assets` | 1 | 1 activo cargado por el propietario (`US\$ 2.000`) |
+| `profiles` | 1 | Perfil `CHICHA` (Nivel 1, XP y saldos reales verificados — cifras personales omitidas por privacidad) |
+| `debts` | 7 | 5 deudas en `USD` y 2 deudas registradas originalmente en `ARS` |
+| `assets` | 1 | 1 activo cargado por el propietario |
 | `user_projects` | 2 | 2 proyectos activos cargados manualmente por el propietario |
-| `transactions` | 11 | 7 `debt_initial`, 1 `initial_balance` (`Banco US\$ 0 · Efectivo US\$ 0`), 2 `asset_added` y 1 `asset_removed` |
-| `financial_snapshots` | 1 | Snapshot del `2026-12-03` (`liquidity_usd = 0`, `assets_usd = 2000`, `debts_usd = 21982.43`, `net_worth_usd = -19982.43`) |
+| `transactions` | 11 | 7 `debt_initial`, 1 `initial_balance`, 2 `asset_added` y 1 `asset_removed` |
+| `financial_snapshots` | 1 | 1 snapshot real del `2026-12-03` |
 | `income_sources` / `expense_templates` / `custom_habits` | 0 | Vacías |
 | `physical_stats` | 1 | Todos los campos en `NULL` |
 

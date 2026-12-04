@@ -127,35 +127,54 @@ test('V1.2 Bloque A: rate limiting fail-closed, CSRF/Origin, cookies HttpOnly y 
     }
   }
 
-  // Decodificación real de `exp` en JWT y sesión en memoria solo para propietario
+  // Decodificación real de `exp` en JWT y sesión en memoria solo para propietario (UUID sintético de prueba)
+  const syntheticOwnerUid = '44444444-4444-4444-8444-444444444444'
   const futureExp = Math.floor(Date.now() / 1000) + 1800
   const b64u = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url')
   const ownerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
-    sub: 'e144f7c7-b292-4579-9afb-7c8a633ba44a',
+    sub: syntheticOwnerUid,
     exp: futureExp,
     app_metadata: { debt_slayer_owner: true },
   })}.sig`
   assert.equal(parseJwtExpirySeconds(ownerJwt), futureExp)
 
-  const okMem = setInMemoryAccessSession(
-    { userId: 'e144f7c7-b292-4579-9afb-7c8a633ba44a', accessToken: ownerJwt },
-    { broadcast: false },
-  )
-  assert.equal(okMem.authorized, true)
-  assert.equal(getInMemoryAccessSession()?.expiresAt, futureExp)
+  // Probar ambos entornos explícitamente: CI hereda NEXT_PUBLIC_VERCEL_ENV=preview.
+  // Solo se usan JWT sintéticos y estado en memoria; no hay llamadas a Supabase.
+  const prevPreviewEnv = process.env.NEXT_PUBLIC_VERCEL_ENV
+  try {
+    process.env.NEXT_PUBLIC_VERCEL_ENV = 'production'
+    const okMem = setInMemoryAccessSession(
+      { userId: syntheticOwnerUid, accessToken: ownerJwt },
+      { broadcast: false },
+    )
+    assert.equal(okMem.authorized, true)
+    assert.equal(getInMemoryAccessSession()?.expiresAt, futureExp)
 
-  const strangerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
-    sub: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-    exp: futureExp,
-    app_metadata: { debt_slayer_owner: false },
-  })}.sig`
-  const deniedMem = setInMemoryAccessSession(
-    { userId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', accessToken: strangerJwt },
-    { broadcast: false },
-  )
-  assert.equal(deniedMem.authorized, false)
-  assert.equal(getInMemoryAccessSession(), null)
-  clearInMemoryAccessSession(false)
+    const strangerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+      sub: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      exp: futureExp,
+      app_metadata: { debt_slayer_owner: false },
+    })}.sig`
+    const deniedMem = setInMemoryAccessSession(
+      { userId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', accessToken: strangerJwt },
+      { broadcast: false },
+    )
+    assert.equal(deniedMem.authorized, false)
+    assert.equal(getInMemoryAccessSession(), null)
+
+    // Preview debe rechazar incluso un token sintético con claim de propietario.
+    process.env.NEXT_PUBLIC_VERCEL_ENV = 'preview'
+    const previewMem = setInMemoryAccessSession(
+      { userId: syntheticOwnerUid, accessToken: ownerJwt },
+      { broadcast: false },
+    )
+    assert.equal(previewMem.authorized, false)
+    assert.equal(getInMemoryAccessSession(), null)
+  } finally {
+    clearInMemoryAccessSession(false)
+    if (prevPreviewEnv === undefined) delete process.env.NEXT_PUBLIC_VERCEL_ENV
+    else process.env.NEXT_PUBLIC_VERCEL_ENV = prevPreviewEnv
+  }
 
   const prodCookie = buildAuthCookieOptions(3600, true)
   assert.equal(prodCookie.httpOnly, true)
@@ -424,15 +443,15 @@ test('V1.2 Bloque D: Trabajos actuales vacío al inicio, antes de Proyectos, est
   assert.equal(empty.profile.bank_balance_ars, null)
   assert.equal(empty.profile.cash_balance_ars, null)
 
-  // Verificar ubicación de JobsPanel ANTES de CashFlowDeck (Proyectos) en LifeRpgDashboard.tsx
-  const dashboardCode = fs.readFileSync(
-    path.resolve(process.cwd(), 'components/LifeRpgDashboard.tsx'),
+  // Verificar ubicación de JobsPanel ANTES de ProjectsPanel en MiMundoView.tsx (V1.3 MACRO)
+  const miMundoCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/views/MiMundoView.tsx'),
     'utf8',
   )
-  const jobsIdx = dashboardCode.indexOf('<JobsPanel')
-  const cashFlowIdx = dashboardCode.indexOf('<CashFlowDeck')
-  assert.ok(jobsIdx > 0 && cashFlowIdx > 0, 'Deben existir JobsPanel y CashFlowDeck')
-  assert.ok(jobsIdx < cashFlowIdx, 'Trabajos actuales debe renderizarse ANTES de Proyectos/CashFlowDeck')
+  const jobsIdx = miMundoCode.indexOf('<JobsPanel')
+  const projectsIdx = miMundoCode.indexOf('<ProjectsPanel')
+  assert.ok(jobsIdx > 0 && projectsIdx > 0, 'Deben existir JobsPanel y ProjectsPanel en MiMundoView')
+  assert.ok(jobsIdx < projectsIdx, 'Trabajos actuales debe renderizarse ANTES de Proyectos')
 
   // Estimaciones mensuales por frecuencia y moneda
   assert.equal(estimateMonthlyJobAmount(800000, 'mensual'), 800000)
