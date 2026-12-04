@@ -137,3 +137,33 @@
   - Login real con código que contiene espacios, cookies `HttpOnly; SameSite=Lax`, ejecución de operaciones financieras reales portando JWT del propietario (`Authorization: Bearer <owner_jwt>`) bajo RLS estricta de 11 tablas (`anon` bloqueado y cuenta ajena con `0` filas).
   - Renovación/rotación automática de JWT expirado vía `GET /api/auth/session`, cierre de sesión global con revocación real (`401` posterior) y recuperación completa (`POST /api/auth/recovery` + `POST /api/auth/recovery/complete` bloqueando cuentas ajenas).
 - **Chrome headless E2E**: terminal (idle/denegado/concedido + video `.mp4`), liquidez ARS/USD independiente + invarianza ante cotización, trabajos antes de proyectos, prioridad manual de deudas, persistencia tras recarga, responsive (`320`, `390`, `768`, `1280`, `1440` px sin desborde), `prefers-reduced-motion: reduce`, `0` errores de consola y `0` llamadas a Supabase en Preview.
+
+---
+
+## 6. Iteración Debt Slayer V1.3 — Arquitectura MICRO + MACRO (`antigravity/debt-slayer-v1.3` — Lista para Draft PR / Preview aislada)
+
+> **Estado de producción:** Intacta (`main` en `0269982cea5417639b30624b38b66637dc9b88a0`; V1.2 publicada con RLS estricta y `0` políticas públicas legadas). En V1.3 **no se ejecutaron migraciones remotas**, no se modificó el esquema ni se tocó ningún registro de producción (`profiles: 1`, `debts: 7`, `assets: 1`, `projects: 2`, `jobs: 0`, `transactions: 11`, `snapshots: 1`).
+
+### Arquitectura implementada
+- **Shell autenticado persistente + Rutas App Router**:
+  - `app/(app)/layout.tsx` mantiene montado `<LifeRpgDashboard />` como único estado financiero y puerta de seguridad (`<SecretAccessTerminal />`) a través de `/` (**Inicio**), `/finanzas` (**Finanzas — MICRO**) y `/mi-mundo` (**Mi mundo — MACRO**).
+  - Navegación instantánea sin recarga completa, historial Atrás/Adelante nativo, preservación de `?sandbox=1` en Preview, cero solicitudes duplicadas a Supabase y montaje exclusivo de la vista activa (CHICHA jamás corre duplicado fuera de pantalla).
+- **Navegación principal (`components/navigation/AppNavigation.tsx`)**:
+  - Escritorio (`lg+`): barra lateral compacta cyberpunk con botón destacado `+ REGISTRAR`, indicador activo y telemetría rápida.
+  - Móvil (`< lg`): barra inferior fija con `Inicio`, `Finanzas`, `Registrar (+)` destacado y `Mi mundo`, respetando `env(safe-area-inset-bottom)` y ocultándose automáticamente al abrir modales o el panel de registro.
+- **Separación MICRO + MACRO sobre motor financiero único**:
+  - **Inicio (`components/views/InicioView.tsx`)**: CHICHA protagonista (sin rediseñar), progresión, resumen financiero compacto real (ARS, USD, patrimonio, flujo, deudas, prioridad `#1`), *Mi situación hoy* (movimientos recientes, próximos cobros, compromisos próximos, pago rápido de deuda `#1`) y accesos directos.
+  - **Finanzas — MICRO (`components/views/FinanzasView.tsx`)**: `LiquidityPanel` (ARS/USD independientes + cotización), `CashFlowDeck` operativo (`Ingresos frecuentes`, cobros laborales/proyectos, `Gastos variables` y `Gastos fijos`), `MovementLog` mejorado con fecha, tipo, concepto, importe, moneda, cuenta y filtros exclusivos de visualización (Tipo, Moneda y Período) sin alterar saldos, y sección de planificación arquitectónica sin controles ficticios.
+  - **Mi mundo — MACRO (`components/views/MiMundoView.tsx`)**: evolución de CHICHA + `ProgressionChart`, `Mi patrimonio` sin doble conteo de liquidez, `Mis deudas` (prioridad manual `#1..#N`, drag & drop, flechas y pagos), `Mis activos`, `Mi carrera profesional` (`JobsPanel` antes de `ProjectsPanel` + nota arquitectónica V1.7 para Negocios) y `PhysicalStatusPanel` al final.
+  - **Registro centralizado (`components/QuickRegisterSheet.tsx`)**: acción global `Registrar (+)` organizada en 4 grupos (*Finanzas*, *Patrimonio*, *Carrera*, *Vida personal*), reutilizando el 100% de los modales y operaciones atómicas existentes.
+- **Roadmap oficial**: creado [ROADMAP_MICRO_MACRO.md](./ROADMAP_MICRO_MACRO.md) (V1.3 → V2.1, dependencias, reglas contables invariantes y documentación de la tarea operativa pendiente de rotación/revocación manual de clave privilegiada por parte del propietario).
+
+### Validaciones reales ejecutadas en V1.3
+- `npx tsc --noEmit`: **0 errores**.
+- `npm run lint`: **0 errores, 0 advertencias**.
+- `npm test`: **30/30 pruebas aprobadas** (incluye `tests/v13-micro-macro.test.ts`).
+- `npm run build`: exitoso (`/`, `/finanzas`, `/mi-mundo` + 5 endpoints `/api/auth/*` + Middleware), `0` secretos en `.next/static/`.
+- **Navegador real (Chrome headless E2E contra build compilado)**:
+  - Integración completa MICRO + MACRO en sandbox aislado (`?sandbox=1`): saldos ARS/USD + cotización, ingreso, gasto, 2 deudas, reordenamiento manual con `Δ Patrimonio = 0`, pago de deuda con `Δ Patrimonio = 0`, activo, trabajo + cobro laboral, proyecto + ingreso vinculado, filtros de visualización, navegación Inicio ↔ Finanzas ↔ Mi mundo, Atrás/Adelante, recarga sin duplicar movimientos ni XP (`9` tx, `440 XP`), `0` requests a `supabase.co` y `0` errores JS.
+  - Seguridad en modo estricto (`NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH=true`): acceso directo sin sesión a `/`, `/finanzas` y `/mi-mundo` bloqueado en las 3 rutas por `<SecretAccessTerminal />` con `0` vistas financieras montadas.
+  - Responsive: **0 px de desborde horizontal** en `320`, `390`, `768`, `1280` y `1440` px en las 3 pantallas + ocultamiento de la barra inferior móvil al abrir `Registrar (+)`.
