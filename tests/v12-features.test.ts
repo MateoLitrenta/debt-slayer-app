@@ -424,15 +424,15 @@ test('V1.2 Bloque D: Trabajos actuales vacío al inicio, antes de Proyectos, est
   assert.equal(empty.profile.bank_balance_ars, null)
   assert.equal(empty.profile.cash_balance_ars, null)
 
-  // Verificar ubicación de JobsPanel ANTES de CashFlowDeck (Proyectos) en LifeRpgDashboard.tsx
-  const dashboardCode = fs.readFileSync(
-    path.resolve(process.cwd(), 'components/LifeRpgDashboard.tsx'),
+  // Verificar ubicación de JobsPanel ANTES de ProjectsPanel en MiMundoView.tsx (V1.3 MACRO)
+  const miMundoCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/views/MiMundoView.tsx'),
     'utf8',
   )
-  const jobsIdx = dashboardCode.indexOf('<JobsPanel')
-  const cashFlowIdx = dashboardCode.indexOf('<CashFlowDeck')
-  assert.ok(jobsIdx > 0 && cashFlowIdx > 0, 'Deben existir JobsPanel y CashFlowDeck')
-  assert.ok(jobsIdx < cashFlowIdx, 'Trabajos actuales debe renderizarse ANTES de Proyectos/CashFlowDeck')
+  const jobsIdx = miMundoCode.indexOf('<JobsPanel')
+  const projectsIdx = miMundoCode.indexOf('<ProjectsPanel')
+  assert.ok(jobsIdx > 0 && projectsIdx > 0, 'Deben existir JobsPanel y ProjectsPanel en MiMundoView')
+  assert.ok(jobsIdx < projectsIdx, 'Trabajos actuales debe renderizarse ANTES de Proyectos')
 
   // Estimaciones mensuales por frecuencia y moneda
   assert.equal(estimateMonthlyJobAmount(800000, 'mensual'), 800000)
