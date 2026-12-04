@@ -1,5 +1,6 @@
 'use client'
 
+import { useReducedMotion } from 'framer-motion'
 import { Activity } from 'lucide-react'
 import {
   CartesianGrid,
@@ -72,6 +73,7 @@ function FinancialTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export default function ProgressionChart({ data }: { data: ProgressionPoint[] }) {
+  const prefersReducedMotion = useReducedMotion()
   const hasEnoughSeries = data.length >= 2
   const singlePoint = data.length === 1 ? data[0] : null
   const latest = data.length > 0 ? data[data.length - 1] : null
@@ -130,7 +132,7 @@ export default function ProgressionChart({ data }: { data: ProgressionPoint[] })
             <span className="font-mono-num rounded-md border border-[#fde047]/30 bg-[#fde047]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#fde047]">
               Primer punto real · {singlePoint.label}
             </span>
-            <div className="mt-4 grid w-full max-w-md grid-cols-3 gap-2 font-mono-num">
+            <div className="mt-4 grid w-full max-w-md grid-cols-1 gap-2 font-mono-num sm:grid-cols-3">
               <div className="rounded-lg border border-white/[0.06] bg-[#10131a] px-2.5 py-2">
                 <div className="text-[10px] text-slate-400">Activos + caja</div>
                 <div className="mt-0.5 text-xs font-bold text-[#00ff9d]">
@@ -195,6 +197,7 @@ export default function ProgressionChart({ data }: { data: ProgressionPoint[] })
                   strokeWidth={2.5}
                   dot={{ r: 3, fill: '#0f1115', stroke: '#ff2e55', strokeWidth: 2 }}
                   activeDot={{ r: 5.5, fill: '#ff2e55', stroke: '#ffd0d9', strokeWidth: 2 }}
+                  isAnimationActive={!prefersReducedMotion}
                   animationDuration={500}
                 />
                 <Line
@@ -205,6 +208,7 @@ export default function ProgressionChart({ data }: { data: ProgressionPoint[] })
                   strokeWidth={2.5}
                   dot={{ r: 3, fill: '#0f1115', stroke: '#00ff9d', strokeWidth: 2 }}
                   activeDot={{ r: 5.5, fill: '#00ff9d', stroke: '#d4ffee', strokeWidth: 2 }}
+                  isAnimationActive={!prefersReducedMotion}
                   animationDuration={500}
                 />
                 <Line
@@ -215,6 +219,7 @@ export default function ProgressionChart({ data }: { data: ProgressionPoint[] })
                   strokeWidth={3}
                   dot={{ r: 3.5, fill: '#0f1115', stroke: '#fef9c3', strokeWidth: 2 }}
                   activeDot={{ r: 6, fill: '#fde047', stroke: '#ffffff', strokeWidth: 2 }}
+                  isAnimationActive={!prefersReducedMotion}
                   animationDuration={500}
                 />
               </LineChart>

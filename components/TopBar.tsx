@@ -192,6 +192,7 @@ export default function TopBar({
             type="button"
             onClick={onOpenInitialSetup}
             title="Cargar o ajustar saldos (Banco, Efectivo y cotización)"
+            aria-label="Cargar o ajustar saldos disponibles y cotización"
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-[#14171e] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-[#00e5ff]/50 hover:text-[#00e5ff] sm:px-3"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -203,6 +204,7 @@ export default function TopBar({
               type="button"
               onClick={onSignOut}
               title="Cerrar sesión privada"
+              aria-label="Cerrar sesión privada"
               className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/10 bg-[#14171e] px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:border-[#ff2e55]/50 hover:text-[#ff6b85]"
             >
               <LogOut className="h-3.5 w-3.5" />

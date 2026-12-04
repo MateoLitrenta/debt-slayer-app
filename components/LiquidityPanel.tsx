@@ -89,9 +89,9 @@ export default function LiquidityPanel({
         {/* Bloque ARS */}
         <div
           data-testid="liquidity-ars-block"
-          className="rounded-xl border border-sky-400/25 bg-sky-400/[0.04] p-4"
+          className="min-w-0 rounded-xl border border-sky-400/25 bg-sky-400/[0.04] p-4"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono-num text-[10px] font-bold uppercase tracking-wider text-sky-300">
               Pesos argentinos · ARS
             </span>
@@ -108,16 +108,16 @@ export default function LiquidityPanel({
               {hasArsLiquidityRegistered ? formatSignedArs(totalLiquidityArs) : 'Sin registrar'}
             </span>
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-2.5">
-            <div className="neu-inset rounded-lg px-3 py-2">
-              <div className="font-mono-num text-[10px] uppercase text-slate-500">Banco ARS</div>
-              <div className="font-mono-num mt-0.5 text-sm font-semibold text-slate-100">
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="neu-inset min-w-0 rounded-lg px-3 py-2">
+              <div className="font-mono-num text-[10px] uppercase text-slate-400">Banco ARS</div>
+              <div className="font-mono-num mt-0.5 truncate text-sm font-semibold text-slate-100">
                 {hasBankArsRegistered ? formatArs(bankBalanceArs) : 'Sin registrar'}
               </div>
             </div>
-            <div className="neu-inset rounded-lg px-3 py-2">
-              <div className="font-mono-num text-[10px] uppercase text-slate-500">Efectivo ARS</div>
-              <div className="font-mono-num mt-0.5 text-sm font-semibold text-slate-100">
+            <div className="neu-inset min-w-0 rounded-lg px-3 py-2">
+              <div className="font-mono-num text-[10px] uppercase text-slate-400">Efectivo ARS</div>
+              <div className="font-mono-num mt-0.5 truncate text-sm font-semibold text-slate-100">
                 {hasCashArsRegistered ? formatArs(cashBalanceArs) : 'Sin registrar'}
               </div>
             </div>
@@ -127,9 +127,9 @@ export default function LiquidityPanel({
         {/* Bloque USD */}
         <div
           data-testid="liquidity-usd-block"
-          className="rounded-xl border border-[#00ff9d]/25 bg-[#00ff9d]/[0.04] p-4"
+          className="min-w-0 rounded-xl border border-[#00ff9d]/25 bg-[#00ff9d]/[0.04] p-4"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono-num text-[10px] font-bold uppercase tracking-wider text-[#00ff9d]">
               Dólares · USD
             </span>
@@ -146,16 +146,16 @@ export default function LiquidityPanel({
               {hasUsdLiquidityRegistered ? formatSignedUsd(totalLiquidityUsd) : 'Sin registrar'}
             </span>
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-2.5">
-            <div className="neu-inset rounded-lg px-3 py-2">
-              <div className="font-mono-num text-[10px] uppercase text-slate-500">Banco USD</div>
-              <div className="font-mono-num mt-0.5 text-sm font-semibold text-slate-100">
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="neu-inset min-w-0 rounded-lg px-3 py-2">
+              <div className="font-mono-num text-[10px] uppercase text-slate-400">Banco USD</div>
+              <div className="font-mono-num mt-0.5 truncate text-sm font-semibold text-slate-100">
                 {hasBankUsdRegistered ? formatUsd(bankBalanceUsd) : 'Sin registrar'}
               </div>
             </div>
-            <div className="neu-inset rounded-lg px-3 py-2">
-              <div className="font-mono-num text-[10px] uppercase text-slate-500">Efectivo USD</div>
-              <div className="font-mono-num mt-0.5 text-sm font-semibold text-slate-100">
+            <div className="neu-inset min-w-0 rounded-lg px-3 py-2">
+              <div className="font-mono-num text-[10px] uppercase text-slate-400">Efectivo USD</div>
+              <div className="font-mono-num mt-0.5 truncate text-sm font-semibold text-slate-100">
                 {hasCashUsdRegistered ? formatUsd(cashBalanceUsd) : 'Sin registrar'}
               </div>
             </div>

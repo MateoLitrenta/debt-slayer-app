@@ -93,6 +93,16 @@ export function decodeJwtPayload(
   }
 }
 
+function notifyLocalAuthListeners(event: AuthSyncEvent): void {
+  for (const listener of authSyncListeners) {
+    try {
+      listener(event)
+    } catch {
+      // Ignorar fallo de un listener individual
+    }
+  }
+}
+
 function ensureBroadcastChannel(): BroadcastChannel | null {
   if (typeof BroadcastChannel === 'undefined') return null
   if (!authBroadcastChannel) {
@@ -102,10 +112,13 @@ function ensureBroadcastChannel(): BroadcastChannel | null {
       if (!payload || typeof payload !== 'object') return
       if (payload.type === 'LOGGED_OUT') {
         inMemorySession = null
-        for (const listener of authSyncListeners) listener(payload)
+        notifyLocalAuthListeners(payload)
       } else if (payload.type === 'TOKEN_UPDATED' && payload.session?.accessToken) {
-        inMemorySession = payload.session
-        for (const listener of authSyncListeners) listener(payload)
+        // Revalidar siempre el JWT recibido desde otra pestaña antes de aceptarlo en memoria
+        const validated = setInMemoryAccessSession(payload.session, { broadcast: false })
+        if (validated.authorized && inMemorySession) {
+          notifyLocalAuthListeners({ type: 'TOKEN_UPDATED', session: inMemorySession })
+        }
       }
     }
   }
@@ -194,10 +207,18 @@ export function setInMemoryAccessSession(
   return { authorized: true, userId: check.userId }
 }
 
+/**
+ * Limpia el token de acceso en memoria y notifica tanto a la pestaña actual como al resto
+ * de las pestañas abiertas para bloquear inmediatamente cualquier vista financiera.
+ */
 export function clearInMemoryAccessSession(broadcast = true): void {
+  const hadSession = inMemorySession !== null
   inMemorySession = null
   if (broadcast) {
     broadcastAuthSync({ type: 'LOGGED_OUT' })
+    if (hadSession) {
+      notifyLocalAuthListeners({ type: 'LOGGED_OUT' })
+    }
   }
 }
 
@@ -270,6 +291,7 @@ export async function getValidInMemoryAccessToken(): Promise<string | null> {
 let browserClient: SupabaseClient | null = null
 
 export function getSupabaseClient(): SupabaseClient | null {
+  if (isIsolatedPreviewMode()) return null
   if (!isSupabaseConfigured()) return null
   if (!browserClient) {
     const strictAuth = process.env.NEXT_PUBLIC_REQUIRE_SUPABASE_AUTH === 'true'
@@ -296,5 +318,3 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
   return browserClient
 }
-
-export const supabase = getSupabaseClient()

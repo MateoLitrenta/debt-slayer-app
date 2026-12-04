@@ -127,18 +127,19 @@ test('V1.2 Bloque A: rate limiting fail-closed, CSRF/Origin, cookies HttpOnly y 
     }
   }
 
-  // Decodificación real de `exp` en JWT y sesión en memoria solo para propietario
+  // Decodificación real de `exp` en JWT y sesión en memoria solo para propietario (UUID sintético de prueba)
+  const syntheticOwnerUid = '44444444-4444-4444-8444-444444444444'
   const futureExp = Math.floor(Date.now() / 1000) + 1800
   const b64u = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url')
   const ownerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
-    sub: 'e144f7c7-b292-4579-9afb-7c8a633ba44a',
+    sub: syntheticOwnerUid,
     exp: futureExp,
     app_metadata: { debt_slayer_owner: true },
   })}.sig`
   assert.equal(parseJwtExpirySeconds(ownerJwt), futureExp)
 
   const okMem = setInMemoryAccessSession(
-    { userId: 'e144f7c7-b292-4579-9afb-7c8a633ba44a', accessToken: ownerJwt },
+    { userId: syntheticOwnerUid, accessToken: ownerJwt },
     { broadcast: false },
   )
   assert.equal(okMem.authorized, true)

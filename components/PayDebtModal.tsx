@@ -72,11 +72,19 @@ export default function PayDebtModal({
 
   useEffect(() => {
     if (!debt) return
+    const previousActive =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKey)
+      previousActive?.focus()
+    }
   }, [debt, onClose])
 
   if (!debt) return null
@@ -160,11 +168,14 @@ export default function PayDebtModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
       onClick={onClose}
     >
       <div
-        className="neu-panel relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/10 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Pagar deuda: ${debt.name}`}
+        className="neu-panel relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/10 p-4 shadow-[0_24px_80px_rgba(0,0,0,0.85)] sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#ff2e55] via-orange-400 to-[#00ff9d]" />
@@ -242,7 +253,7 @@ export default function PayDebtModal({
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           {/* Moneda y origen del dinero */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Origen del dinero
               </span>
@@ -271,7 +282,7 @@ export default function PayDebtModal({
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               {sourceOptions.map((opt) => {
                 const Icon = opt.icon
                 const active = source === opt.id

@@ -111,11 +111,19 @@ export default function QuickEventModal({
 
   useEffect(() => {
     if (!mode) return
+    const previousActive =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKey)
+      previousActive?.focus()
+    }
   }, [mode, onClose])
 
   if (!mode) return null
@@ -229,11 +237,14 @@ export default function QuickEventModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
       onClick={onClose}
     >
       <div
-        className="neu-panel relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 p-6 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label={config.title}
+        className="neu-panel relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 p-4 shadow-[0_24px_80px_rgba(0,0,0,0.85)] sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -328,7 +339,7 @@ export default function QuickEventModal({
               <span className="font-mono-num block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Medio de pago
               </span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                 {(
                   [
                     { id: 'bank', label: 'Banco / Déb.' },
@@ -445,7 +456,7 @@ export default function QuickEventModal({
                 <span className="font-mono-num mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Origen del dinero
                 </span>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                   {(
                     [
                       { id: 'initial', label: 'Preexistente' },
@@ -470,7 +481,9 @@ export default function QuickEventModal({
                 <p className="mt-1 font-mono-num text-[10px] text-slate-400">
                   {assetFunding === 'initial'
                     ? 'Bien preexistente / saldo inicial: suma al patrimonio sin descontar caja.'
-                    : `Compra con liquidez: descuenta ${formatUsd(amountUsd)} de ${assetFunding === 'bank' ? 'Banco' : 'Efectivo'} (Δ Patrimonio = US$ 0).`}
+                    : `Compra con liquidez: descuenta ${
+                        currency === 'ARS' ? formatArs(numericOriginal) : formatUsd(amountUsd)
+                      } de ${assetFunding === 'bank' ? 'Banco' : 'Efectivo'} ${currency} (Δ Patrimonio = US$ 0).`}
                 </p>
               </div>
             </div>
@@ -478,7 +491,7 @@ export default function QuickEventModal({
 
           {/* Moneda (USD / ARS) e importe */}
           <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
               <label className="font-mono-num text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 {config.amountLabel}
               </label>

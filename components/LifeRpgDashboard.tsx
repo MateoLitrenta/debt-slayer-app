@@ -215,6 +215,30 @@ export default function LifeRpgDashboard() {
     ? (authenticatedOwnerId ?? '')
     : LEGACY_FALLBACK_USER_ID
 
+  const resetAuthenticatedSessionState = useCallback(
+    (reason: 'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden' = 'unauthenticated') => {
+      setData(createEmptyDashboardSnapshot())
+      setAuthenticatedOwnerId(null)
+      setDbConnected(false)
+      setAuthBlockReason(reason)
+      setSelectedDebt(null)
+      setQuickModal({ mode: null, targetDebt: null, prefill: null })
+      setRegisterSheetOpen(false)
+      setInitialSetupOpen(false)
+      setToast(null)
+      setEventFeedback(null)
+      setPaymentEffect(null)
+      setEnergyPct(null)
+      setHealthSessionDelta(0)
+      setSyncError(null)
+      setDraggingDebtId(null)
+      setDragOverDebtId(null)
+      setOpenJobFormNonce(0)
+      setOpenProjectFormNonce(0)
+    },
+    [],
+  )
+
   // Hidratación segura:
   // - En Preview / Sandbox inicia una partida completamente vacía y aislada (sin tocar producción).
   //   Si el usuario creó datos en la Preview, persisten tras recargar vía SANDBOX_STORAGE_KEY hasta pulsar "Reiniciar vacía".
@@ -295,91 +319,29 @@ export default function LifeRpgDashboard() {
             window.location.hash.includes('type=recovery')
           ) {
             if (active) {
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
+              resetAuthenticatedSessionState('unauthenticated')
             }
             return
           }
           if (!client) {
             if (active) {
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
+              resetAuthenticatedSessionState('unauthenticated')
             }
             return
           }
 
-          // Verificar sesión real del lado servidor mediante cookie HttpOnly (sin refreshToken en navegador)
-          let verifiedUserId: string | null = null
-          try {
-            const sessionRes = await fetch('/api/auth/session', {
-              method: 'GET',
-              credentials: 'same-origin',
-              cache: 'no-store',
-            })
-            const sessionJson = (await sessionRes.json().catch(() => ({}))) as {
-              authenticated?: boolean
-              userId?: string
-              accessToken?: string
-              expiresAt?: number
-              reason?: 'unauthenticated' | 'not_owner' | 'legacy_fixed_id_forbidden'
-            }
+          // Verificar/renovar sesión real del lado servidor mediante lock single-flight (sin refreshToken en navegador)
+          const verifiedSession = await refreshAccessTokenFromServer()
+          if (!active) return
 
-            if (
-              sessionRes.ok &&
-              sessionJson.authenticated &&
-              sessionJson.userId &&
-              sessionJson.accessToken
-            ) {
-              const hydrated = setInMemoryAccessSession(
-                {
-                  userId: sessionJson.userId,
-                  accessToken: sessionJson.accessToken,
-                  expiresAt: sessionJson.expiresAt,
-                },
-                { broadcast: false },
-              )
-              if (hydrated.authorized && hydrated.userId) {
-                verifiedUserId = hydrated.userId
-              } else if (active) {
-                clearInMemoryAccessSession(false)
-                setAuthenticatedOwnerId(null)
-                setDbConnected(false)
-                setAuthBlockReason('not_owner')
-                return
-              }
-            } else if (active) {
-              clearInMemoryAccessSession(false)
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason(sessionJson.reason ?? 'unauthenticated')
-              return
-            }
-          } catch {
-            if (active) {
-              clearInMemoryAccessSession(false)
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
-            }
+          if (!verifiedSession?.userId) {
+            resetAuthenticatedSessionState('unauthenticated')
             return
           }
 
-          if (!verifiedUserId) {
-            if (active) {
-              setAuthenticatedOwnerId(null)
-              setDbConnected(false)
-              setAuthBlockReason('unauthenticated')
-            }
-            return
-          }
-
-          targetUserId = verifiedUserId
-          if (active) {
-            setAuthenticatedOwnerId(verifiedUserId)
-            setAuthBlockReason(null)
-          }
+          targetUserId = verifiedSession.userId
+          setAuthenticatedOwnerId(verifiedSession.userId)
+          setAuthBlockReason(null)
         }
 
         const snapshot = await fetchSupabaseDashboard(targetUserId)
@@ -399,10 +361,14 @@ export default function LifeRpgDashboard() {
       } catch (err) {
         console.error('Error al cargar datos de Supabase:', err)
         if (active) {
-          setDbConnected(false)
-          setSyncError(
-            'No se pudo sincronizar con Supabase en este momento. Verificá tu conexión para cargar tus datos persistidos.',
-          )
+          if (isAuthSessionExpiredError(err)) {
+            resetAuthenticatedSessionState('unauthenticated')
+          } else {
+            setDbConnected(false)
+            setSyncError(
+              'No se pudo sincronizar con Supabase en este momento. Verificá tu conexión para cargar tus datos persistidos.',
+            )
+          }
         }
       } finally {
         if (active) {
@@ -418,10 +384,7 @@ export default function LifeRpgDashboard() {
       ? subscribeAuthSync((event) => {
           if (!active) return
           if (event.type === 'LOGGED_OUT') {
-            setData(createEmptyDashboardSnapshot())
-            setAuthenticatedOwnerId(null)
-            setDbConnected(false)
-            setAuthBlockReason('unauthenticated')
+            resetAuthenticatedSessionState('unauthenticated')
           }
         })
       : null
@@ -430,7 +393,7 @@ export default function LifeRpgDashboard() {
       active = false
       unsubscribeSync?.()
     }
-  }, [strictAuthEnabled, authRefreshNonce])
+  }, [strictAuthEnabled, authRefreshNonce, resetAuthenticatedSessionState])
 
   // Persistencia aislada en Preview/Sandbox SOLO tras acciones reales del usuario
   useEffect(() => {
@@ -545,10 +508,7 @@ export default function LifeRpgDashboard() {
       const refreshed = await refreshAccessTokenFromServer()
       if (!active) return
       if (!refreshed) {
-        setData(createEmptyDashboardSnapshot())
-        setAuthenticatedOwnerId(null)
-        setDbConnected(false)
-        setAuthBlockReason('unauthenticated')
+        resetAuthenticatedSessionState('unauthenticated')
       }
     }
 
@@ -568,7 +528,7 @@ export default function LifeRpgDashboard() {
       window.clearInterval(intervalId)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [strictAuthEnabled, isSandbox, authenticatedOwnerId])
+  }, [strictAuthEnabled, isSandbox, authenticatedOwnerId, resetAuthenticatedSessionState])
 
   const handleSignOut = async () => {
     try {
@@ -587,19 +547,13 @@ export default function LifeRpgDashboard() {
         await client.auth.signOut().catch(() => {})
       }
     }
-    setData(createEmptyDashboardSnapshot())
-    setAuthenticatedOwnerId(null)
-    setDbConnected(false)
-    setAuthBlockReason('unauthenticated')
+    resetAuthenticatedSessionState('unauthenticated')
   }
 
   const recoverSnapshotOnSyncError = async (contextLabel: string, err: unknown) => {
     console.error(`Error sincronizando ${contextLabel}:`, err)
     if (isAuthSessionExpiredError(err)) {
-      setData(createEmptyDashboardSnapshot())
-      setAuthenticatedOwnerId(null)
-      setDbConnected(false)
-      setAuthBlockReason('unauthenticated')
+      resetAuthenticatedSessionState('unauthenticated')
       return
     }
     setSyncError(
@@ -613,6 +567,15 @@ export default function LifeRpgDashboard() {
         console.error('Error recargando estado consistente:', reloadErr)
       }
     }
+  }
+
+  const handleAuxiliarySyncError = (contextLabel: string, err: unknown) => {
+    console.error(`Error ${contextLabel}:`, err)
+    if (isAuthSessionExpiredError(err)) {
+      resetAuthenticatedSessionState('unauthenticated')
+      return
+    }
+    setSyncError(`No se pudo sincronizar "${contextLabel}" con Supabase.`)
   }
 
   // 0. SALDOS INICIALES INDEPENDIENTES (ARS, USD y Cotización — sin contar como ingresos del mes)
@@ -741,7 +704,7 @@ export default function LifeRpgDashboard() {
             notes: payload.notes,
           })
         } catch (err) {
-          console.error('Error actualizando trabajo:', err)
+          handleAuxiliarySyncError('actualizando trabajo', err)
         }
       }
       return
@@ -791,7 +754,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando trabajo:', err)
+        handleAuxiliarySyncError('guardando trabajo', err)
       }
     }
   }
@@ -815,7 +778,7 @@ export default function LifeRpgDashboard() {
       try {
         await updateUserJobRow(job.id, { status: nextStatus })
       } catch (err) {
-        console.error('Error actualizando estado de trabajo:', err)
+        handleAuxiliarySyncError('actualizando estado de trabajo', err)
       }
     }
   }
@@ -835,7 +798,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteUserJobRow(jobId)
       } catch (err) {
-        console.error('Error eliminando trabajo:', err)
+        handleAuxiliarySyncError('eliminando trabajo', err)
       }
     }
   }
@@ -897,7 +860,7 @@ export default function LifeRpgDashboard() {
             frequency: payload.frequency,
           })
         } catch (err) {
-          console.error('Error actualizando fuente de ingreso:', err)
+          handleAuxiliarySyncError('actualizando fuente de ingreso', err)
         }
       }
       return
@@ -934,7 +897,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando fuente de ingreso:', err)
+        handleAuxiliarySyncError('guardando fuente de ingreso', err)
       }
     }
   }
@@ -949,7 +912,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteIncomeSourceRow(id)
       } catch (err) {
-        console.error('Error eliminando fuente de ingreso:', err)
+        handleAuxiliarySyncError('eliminando fuente de ingreso', err)
       }
     }
   }
@@ -981,7 +944,7 @@ export default function LifeRpgDashboard() {
             description: payload.description || null,
           })
         } catch (err) {
-          console.error('Error actualizando proyecto:', err)
+          handleAuxiliarySyncError('actualizando proyecto', err)
         }
       }
       return
@@ -1015,7 +978,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando proyecto:', err)
+        handleAuxiliarySyncError('guardando proyecto', err)
       }
     }
   }
@@ -1031,7 +994,7 @@ export default function LifeRpgDashboard() {
       try {
         await updateUserProjectRow(project.id, { status: nextStatus })
       } catch (err) {
-        console.error('Error archivando proyecto:', err)
+        handleAuxiliarySyncError('archivando proyecto', err)
       }
     }
   }
@@ -1046,7 +1009,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteUserProjectRow(id)
       } catch (err) {
-        console.error('Error eliminando proyecto:', err)
+        handleAuxiliarySyncError('eliminando proyecto', err)
       }
     }
   }
@@ -1095,7 +1058,7 @@ export default function LifeRpgDashboard() {
             category: payload.category ?? null,
           })
         } catch (err) {
-          console.error('Error actualizando plantilla de gasto:', err)
+          handleAuxiliarySyncError('actualizando plantilla de gasto', err)
         }
       }
       return
@@ -1141,7 +1104,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando plantilla de gasto:', err)
+        handleAuxiliarySyncError('guardando plantilla de gasto', err)
       }
     }
   }
@@ -1156,7 +1119,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteExpenseTemplateRow(id)
       } catch (err) {
-        console.error('Error eliminando plantilla de gasto:', err)
+        handleAuxiliarySyncError('eliminando plantilla de gasto', err)
       }
     }
   }
@@ -1190,7 +1153,7 @@ export default function LifeRpgDashboard() {
             xp_reward: payload.xp_reward,
           })
         } catch (err) {
-          console.error('Error actualizando hábito personalizado:', err)
+          handleAuxiliarySyncError('actualizando hábito personalizado', err)
         }
       }
       return
@@ -1225,7 +1188,7 @@ export default function LifeRpgDashboard() {
           }))
         }
       } catch (err) {
-        console.error('Error guardando hábito personalizado:', err)
+        handleAuxiliarySyncError('guardando hábito personalizado', err)
       }
     }
   }
@@ -1240,7 +1203,7 @@ export default function LifeRpgDashboard() {
       try {
         await deleteCustomHabitRow(id)
       } catch (err) {
-        console.error('Error eliminando hábito personalizado:', err)
+        handleAuxiliarySyncError('eliminando hábito personalizado', err)
       }
     }
   }
@@ -1516,7 +1479,7 @@ export default function LifeRpgDashboard() {
         }
         await Promise.all(ops)
       } catch (err) {
-        console.error('Error sincronizando hábito en Supabase:', err)
+        handleAuxiliarySyncError('sincronizando hábito', err)
       } finally {
         setSyncing(false)
       }
@@ -1839,7 +1802,7 @@ export default function LifeRpgDashboard() {
             }),
           ])
         } catch (err) {
-          console.error('Error sincronizando cargo en deuda:', err)
+          await recoverSnapshotOnSyncError('cargo en deuda', err)
         } finally {
           setSyncing(false)
         }
@@ -2084,6 +2047,10 @@ export default function LifeRpgDashboard() {
         await persistDebtPriorityOrder(activeUserId, orderedActiveIds)
       } catch (err) {
         console.error('Error guardando prioridad de deudas:', err)
+        if (isAuthSessionExpiredError(err)) {
+          resetAuthenticatedSessionState('unauthenticated')
+          return
+        }
         setData((prev) => ({ ...prev, debts: previousDebts }))
         setSyncError('No se pudo guardar el orden de prioridad de deudas. Se restauró el orden anterior.')
       } finally {
@@ -2165,7 +2132,7 @@ export default function LifeRpgDashboard() {
           }),
         ])
       } catch (err) {
-        console.error('Error actualizando activo:', err)
+        await recoverSnapshotOnSyncError('actualización de activo', err)
       } finally {
         setSyncing(false)
       }
@@ -2231,7 +2198,7 @@ export default function LifeRpgDashboard() {
           }),
         ])
       } catch (err) {
-        console.error('Error eliminando activo:', err)
+        await recoverSnapshotOnSyncError('baja de activo', err)
       } finally {
         setSyncing(false)
       }
@@ -2261,7 +2228,7 @@ export default function LifeRpgDashboard() {
           setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
         }
       } catch (err) {
-        console.error('Error reiniciando semana física:', err)
+        handleAuxiliarySyncError('reiniciando semana física', err)
       }
     }
   }
@@ -2304,7 +2271,7 @@ export default function LifeRpgDashboard() {
           setData((prev) => ({ ...prev, physical: { ...prev.physical, id: savedId } }))
         }
       } catch (err) {
-        console.error('Error actualizando peso:', err)
+        handleAuxiliarySyncError('actualizando peso', err)
       } finally {
         setSyncing(false)
       }
@@ -2429,14 +2396,21 @@ export default function LifeRpgDashboard() {
       )}
 
       {syncError && (
-        <div className="border-b border-[#ff2e55]/30 bg-[#ff2e55]/10 px-4 py-2 text-center font-mono-num text-[11px] text-[#ff8aa0]">
+        <div
+          role="alert"
+          className="border-b border-[#ff2e55]/30 bg-[#ff2e55]/10 px-4 py-2 text-center font-mono-num text-[11px] text-[#ff8aa0]"
+        >
           {syncError}
         </div>
       )}
 
-      {/* Notificación flotante (respetando barra inferior móvil) */}
+      {/* Notificación flotante (respetando barra inferior móvil + safe-area) */}
       {toast && (
-        <div className="animate-toast-in fixed bottom-20 left-4 right-4 z-40 sm:left-auto sm:right-5 sm:max-w-sm lg:bottom-5">
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-toast-in fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] left-4 right-4 z-40 sm:left-auto sm:right-5 sm:max-w-sm lg:bottom-5"
+        >
           <div
             className={`flex items-start gap-3 rounded-xl border px-4 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.85)] backdrop-blur-md ${
               toast.tone === 'warning'
@@ -2568,6 +2542,8 @@ export default function LifeRpgDashboard() {
               paymentEffect={paymentEffect}
               openJobFormNonce={openJobFormNonce}
               openProjectFormNonce={openProjectFormNonce}
+              onConsumeJobFormNonce={() => setOpenJobFormNonce(0)}
+              onConsumeProjectFormNonce={() => setOpenProjectFormNonce(0)}
               onMoveDebtUp={(id) => handleMoveDebtPriority(id, -1)}
               onMoveDebtDown={(id) => handleMoveDebtPriority(id, 1)}
               onDragStartDebt={(id) => setDraggingDebtId(id)}
