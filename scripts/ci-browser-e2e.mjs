@@ -7,12 +7,15 @@
  */
 import assert from 'node:assert/strict'
 import { execSync, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 const ROOT = process.cwd()
 const NEXT_PORT = Number(process.env.CI_E2E_PORT ?? 3135)
-const CDP_PORT = Number(process.env.CI_CDP_PORT ?? 9355)
+const CDP_PORT = Number(process.env.CI_CDP_PORT ?? 0)
+const CHROME_STARTUP_TIMEOUT_MS = 60_000
+const chromeProfile = mkdtempSync(path.join(tmpdir(), 'debt-slayer-ci-chrome-'))
 const BASE_URL = `http://127.0.0.1:${NEXT_PORT}`
 
 function findChromeBinary() {
@@ -98,8 +101,12 @@ function launchChildren() {
       '--disable-dev-shm-usage',
       '--no-first-run',
       '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--no-proxy-server',
+      '--remote-debugging-address=127.0.0.1',
       `--remote-debugging-port=${CDP_PORT}`,
-      `--user-data-dir=/tmp/debt-slayer-ci-chrome-${process.pid}`,
+      `--user-data-dir=${chromeProfile}`,
       'about:blank',
     ],
     { detached: useProcessGroups, stdio: ['ignore', 'inherit', 'inherit'] },
@@ -122,18 +129,35 @@ async function waitForUrl(url) {
 }
 
 async function waitForChrome() {
-  for (let i = 0; i < 40; i++) {
+  const deadline = Date.now() + CHROME_STARTUP_TIMEOUT_MS
+  let lastError = 'DevTools endpoint not published yet'
+  while (Date.now() < deadline) {
+    if (chrome?.exitCode !== null || chrome?.signalCode !== null) {
+      throw new Error(`Chrome exited before CDP startup (code=${chrome?.exitCode}, signal=${chrome?.signalCode})`)
+    }
     try {
-      const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(2500) })
-      if (res.ok) {
-        const list = await res.json()
-        const page = list.find((t) => t.type === 'page')
-        if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
+      // When launched with port 0, Chromium publishes the assigned port here.
+      // A unique profile prevents stale sockets and collisions with other processes.
+      const port = CDP_PORT || Number(readFileSync(path.join(chromeProfile, 'DevToolsActivePort'), 'utf8').split(/\r?\n/)[0])
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error('Invalid DevTools port')
       }
-    } catch {}
-    await sleep(250)
+      const endpoint = `http://127.0.0.1:${port}`
+      const res = await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(2500) })
+      if (!res.ok) throw new Error(`DevTools HTTP ${res.status}`)
+      const list = await res.json()
+      const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
+      if (page) {
+        console.log('CI_BROWSER_E2E: Chrome CDP ready on port', port)
+        return page.webSocketDebuggerUrl
+      }
+      lastError = 'No debuggable page in DevTools target list'
+    } catch (err) {
+      lastError = err.message
+    }
+    await sleep(500)
   }
-  throw new Error('Chrome CDP no respondió a tiempo')
+  throw new Error(`Chrome CDP no respondió en ${CHROME_STARTUP_TIMEOUT_MS / 1000}s: ${lastError}`)
 }
 
 function createCdpClient(wsUrl) {
@@ -288,6 +312,7 @@ let cdp = null
 let exitCode = 1
 try {
   console.log('CI_BROWSER_E2E_START: launching isolated Next and Chrome')
+  console.log('CI_BROWSER_E2E: Chrome binary:', CHROME)
   launchChildren()
   await waitForUrl(BASE_URL)
   const wsUrl = await waitForChrome()
@@ -503,6 +528,12 @@ try {
   stopProcessTrees('SIGTERM')
   await sleep(750)
   stopProcessTrees('SIGKILL')
+  try {
+    rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch (err) {
+    console.error('Chrome profile cleanup:', err.message)
+    exitCode = 1
+  }
   console.log('CI_BROWSER_E2E_CLEANUP_COMPLETE')
   await Promise.all([
     new Promise((resolve) => process.stdout.write('', resolve)),
