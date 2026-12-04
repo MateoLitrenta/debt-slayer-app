@@ -6,14 +6,14 @@ import {
   FlaskConical,
   LogOut,
   Plus,
-  ShieldAlert,
   SlidersHorizontal,
-  TrendingUp,
   Wallet,
 } from 'lucide-react'
+import type { AppSection } from '@/lib/navigation'
 import { formatArs, formatSignedUsd, formatUsd } from '@/lib/rpgLogic'
 
 interface TopBarProps {
+  activeSection?: AppSection
   availableMoneyArs: number
   availableMoneyUsd: number
   hasArsLiquidity: boolean
@@ -28,12 +28,26 @@ interface TopBarProps {
   canSignOut?: boolean
   onSignOut?: () => void
   onOpenInitialSetup: () => void
-  onOpenIncome: () => void
-  onOpenExpense: () => void
-  onOpenAddDebt: () => void
+  onOpenRegister: () => void
+}
+
+const SECTION_BADGE: Record<AppSection, { label: string; className: string }> = {
+  inicio: {
+    label: 'INICIO',
+    className: 'border-[#00e5ff]/35 bg-[#00e5ff]/10 text-[#00e5ff]',
+  },
+  finanzas: {
+    label: 'MICRO · FINANZAS',
+    className: 'border-[#00ff9d]/35 bg-[#00ff9d]/10 text-[#00ff9d]',
+  },
+  'mi-mundo': {
+    label: 'MACRO · MI MUNDO',
+    className: 'border-[#ff2e55]/40 bg-[#ff2e55]/12 text-[#ff6b85]',
+  },
 }
 
 export default function TopBar({
+  activeSection = 'inicio',
   availableMoneyArs,
   availableMoneyUsd,
   hasArsLiquidity,
@@ -48,55 +62,58 @@ export default function TopBar({
   canSignOut = false,
   onSignOut,
   onOpenInitialSetup,
-  onOpenIncome,
-  onOpenExpense,
-  onOpenAddDebt,
+  onOpenRegister,
 }: TopBarProps) {
+  const sectionMeta = SECTION_BADGE[activeSection]
+
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-[#0f1115]/92 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-6">
+      <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 px-3 py-3 sm:px-6">
         {/* Identidad del producto */}
-        <div className="flex w-full min-w-0 items-center gap-2.5 sm:w-auto sm:flex-1 sm:gap-3 xl:flex-initial">
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
           <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#00ff9d]/35 bg-[#00ff9d]/10 shadow-[0_0_20px_rgba(0,255,157,0.16)] sm:h-10 sm:w-10">
             <Wallet className="h-4 w-4 text-[#00ff9d] sm:h-5 sm:w-5" />
             <span className="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5">
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#00ff9d]" />
             </span>
           </div>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <h1 className="font-display whitespace-nowrap text-base font-bold tracking-tight text-white sm:text-xl">
                 DEBT SLAYER
               </h1>
-              <span className="font-mono-num rounded border border-[#00e5ff]/30 bg-[#00e5ff]/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[#00e5ff]">
-                CHICHA
+              <span
+                data-testid="topbar-section-badge"
+                className={`font-mono-num rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${sectionMeta.className}`}
+              >
+                {sectionMeta.label}
               </span>
               {isSandbox ? (
-                <span className="font-mono-num inline-flex items-center gap-1 rounded border border-amber-400/40 bg-amber-400/12 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-amber-300">
+                <span className="font-mono-num hidden items-center gap-1 rounded border border-amber-400/40 bg-amber-400/12 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-amber-300 sm:inline-flex">
                   <FlaskConical className="h-2.5 w-2.5 shrink-0" />
                   PREVIEW AISLADA
                 </span>
               ) : (
                 dbConnected && (
-                  <span className="font-mono-num inline-flex items-center gap-1 rounded border border-[#00ff9d]/35 bg-[#00ff9d]/10 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-[#00ff9d]">
+                  <span className="font-mono-num hidden items-center gap-1 rounded border border-[#00ff9d]/35 bg-[#00ff9d]/10 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-[#00ff9d] sm:inline-flex">
                     <Cloud className="h-2.5 w-2.5 shrink-0" />
                     {syncing ? 'GUARDANDO...' : 'SINCRONIZADO'}
                   </span>
                 )
               )}
             </div>
-            <p className="font-mono-num mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] text-slate-400 sm:text-[11px]">
+            <p className="font-mono-num mt-0.5 hidden min-w-0 items-center gap-1.5 text-[10px] text-slate-400 sm:flex sm:text-[11px]">
               <Activity className="h-3 w-3 shrink-0 text-[#00ff9d]" />
-              <span className="truncate">PATRIMONIO NETO, DEUDAS Y PROGRESO FINANCIERO</span>
+              <span className="truncate">MOTOR ÚNICO · FINANZAS DIARIAS Y EVOLUCIÓN PATRIMONIAL</span>
             </p>
           </div>
         </div>
 
-        {/* Resumen rápido financiero (escritorio) */}
-        <div className="hidden items-center gap-5 rounded-xl border border-white/[0.05] bg-[#14171e] px-4 py-2 xl:flex">
+        {/* Resumen rápido financiero (escritorio ancho) */}
+        <div className="hidden items-center gap-4 rounded-xl border border-white/[0.05] bg-[#14171e] px-4 py-2 2xl:flex">
           <div className="flex items-center gap-2">
             <span className="font-mono-num text-[10px] uppercase tracking-wider text-slate-400">
-              PATRIMONIO NETO
+              PATRIMONIO
             </span>
             <span
               className={`font-mono-num text-sm font-bold ${
@@ -159,43 +176,26 @@ export default function TopBar({
           </div>
         </div>
 
-        {/* Acciones rápidas financieras */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Acciones rápidas compactas */}
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={onOpenIncome}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#00e5ff]/35 bg-[#00e5ff]/10 px-2.5 py-1.5 text-xs font-medium text-[#00e5ff] transition hover:border-[#00e5ff]/75 hover:bg-[#00e5ff]/20 sm:px-3"
+            data-testid="topbar-register-btn"
+            onClick={onOpenRegister}
+            className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-[#00ff9d]/45 bg-[#00ff9d]/12 px-3 py-1.5 font-mono-num text-xs font-bold text-[#00ff9d] transition hover:border-[#00ff9d] hover:bg-[#00ff9d]/22 sm:inline-flex lg:hidden"
           >
-            <TrendingUp className="h-3.5 w-3.5" />
-            <span>+ Ingreso</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenExpense}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#ff2e55]/35 bg-[#ff2e55]/10 px-2.5 py-1.5 text-xs font-medium text-[#ff5c7c] transition hover:border-[#ff2e55]/75 hover:bg-[#ff2e55]/20 sm:px-3"
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            <span>- Gasto</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenAddDebt}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-[#1a1d24] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-white/25 hover:bg-[#222631] sm:px-3"
-          >
-            <Plus className="h-3.5 w-3.5 text-slate-400" />
-            <span>Nueva deuda</span>
+            <Plus className="h-3.5 w-3.5" />
+            <span>Registrar</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenInitialSetup}
-            title="Cargar o ajustar saldos iniciales (Banco, Efectivo y cotización)"
+            title="Cargar o ajustar saldos (Banco, Efectivo y cotización)"
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-[#14171e] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-[#00e5ff]/50 hover:text-[#00e5ff] sm:px-3"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>Saldos</span>
+            <span className="hidden sm:inline">Saldos</span>
           </button>
 
           {canSignOut && onSignOut && (

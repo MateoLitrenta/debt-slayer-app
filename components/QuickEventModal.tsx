@@ -26,6 +26,7 @@ export interface QuickEventPrefill {
   jobName?: string
   duplicateWarning?: string
   txCategory?: 'fixed' | 'variable'
+  assetFunding?: AssetFundingSource
 }
 
 export interface QuickEventPayload {
@@ -98,7 +99,7 @@ export default function QuickEventModal({
     setCustomRateRaw('')
     setLiquidityAccount('bank')
     setExpenseSource('bank')
-    setAssetFunding('initial')
+    setAssetFunding(prefill?.assetFunding ?? 'initial')
     setDebtCategory('card')
     setIsInitialDebt(true)
     setCardDebtId(selectableCards[0]?.id ?? '')

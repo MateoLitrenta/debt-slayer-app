@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Briefcase,
   CalendarClock,
@@ -63,6 +63,7 @@ export interface SaveJobPayload {
 interface JobsPanelProps {
   jobs: UserJobRow[]
   transactions: TransactionRow[]
+  openFormNonce?: number
   onSaveJob: (payload: SaveJobPayload) => void
   onToggleJobStatus: (job: UserJobRow) => void
   onDeleteJob: (jobId: string) => void
@@ -72,6 +73,7 @@ interface JobsPanelProps {
 export default function JobsPanel({
   jobs,
   transactions,
+  openFormNonce = 0,
   onSaveJob,
   onToggleJobStatus,
   onDeleteJob,
@@ -124,6 +126,12 @@ export default function JobsPanel({
     setNotes('')
     setFormOpen(true)
   }
+
+  useEffect(() => {
+    if (openFormNonce > 0) {
+      openNewForm()
+    }
+  }, [openFormNonce])
 
   const openEditForm = (job: UserJobRow) => {
     setEditingJobId(job.id)
