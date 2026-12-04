@@ -138,25 +138,43 @@ test('V1.2 Bloque A: rate limiting fail-closed, CSRF/Origin, cookies HttpOnly y 
   })}.sig`
   assert.equal(parseJwtExpirySeconds(ownerJwt), futureExp)
 
-  const okMem = setInMemoryAccessSession(
-    { userId: syntheticOwnerUid, accessToken: ownerJwt },
-    { broadcast: false },
-  )
-  assert.equal(okMem.authorized, true)
-  assert.equal(getInMemoryAccessSession()?.expiresAt, futureExp)
+  // Probar ambos entornos explícitamente: CI hereda NEXT_PUBLIC_VERCEL_ENV=preview.
+  // Solo se usan JWT sintéticos y estado en memoria; no hay llamadas a Supabase.
+  const prevPreviewEnv = process.env.NEXT_PUBLIC_VERCEL_ENV
+  try {
+    process.env.NEXT_PUBLIC_VERCEL_ENV = 'production'
+    const okMem = setInMemoryAccessSession(
+      { userId: syntheticOwnerUid, accessToken: ownerJwt },
+      { broadcast: false },
+    )
+    assert.equal(okMem.authorized, true)
+    assert.equal(getInMemoryAccessSession()?.expiresAt, futureExp)
 
-  const strangerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
-    sub: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-    exp: futureExp,
-    app_metadata: { debt_slayer_owner: false },
-  })}.sig`
-  const deniedMem = setInMemoryAccessSession(
-    { userId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', accessToken: strangerJwt },
-    { broadcast: false },
-  )
-  assert.equal(deniedMem.authorized, false)
-  assert.equal(getInMemoryAccessSession(), null)
-  clearInMemoryAccessSession(false)
+    const strangerJwt = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({
+      sub: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      exp: futureExp,
+      app_metadata: { debt_slayer_owner: false },
+    })}.sig`
+    const deniedMem = setInMemoryAccessSession(
+      { userId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', accessToken: strangerJwt },
+      { broadcast: false },
+    )
+    assert.equal(deniedMem.authorized, false)
+    assert.equal(getInMemoryAccessSession(), null)
+
+    // Preview debe rechazar incluso un token sintético con claim de propietario.
+    process.env.NEXT_PUBLIC_VERCEL_ENV = 'preview'
+    const previewMem = setInMemoryAccessSession(
+      { userId: syntheticOwnerUid, accessToken: ownerJwt },
+      { broadcast: false },
+    )
+    assert.equal(previewMem.authorized, false)
+    assert.equal(getInMemoryAccessSession(), null)
+  } finally {
+    clearInMemoryAccessSession(false)
+    if (prevPreviewEnv === undefined) delete process.env.NEXT_PUBLIC_VERCEL_ENV
+    else process.env.NEXT_PUBLIC_VERCEL_ENV = prevPreviewEnv
+  }
 
   const prodCookie = buildAuthCookieOptions(3600, true)
   assert.equal(prodCookie.httpOnly, true)
