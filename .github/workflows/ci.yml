@@ -17,6 +17,7 @@ jobs:
   quality-and-build:
     name: Lint, TypeScript, Tests & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       NEXT_PUBLIC_SUPABASE_URL: https://ci-isolated.example.supabase.co
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-synthetic-anon-key-not-production
@@ -56,4 +57,5 @@ jobs:
           echo "ZERO_SECRETS_IN_CLIENT_BUNDLE"
 
       - name: Isolated headless browser E2E (synthetic ?sandbox=1)
+        timeout-minutes: 5
         run: node scripts/ci-browser-e2e.mjs

@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict'
 import { execSync, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import path from 'node:path'
 
 const ROOT = process.cwd()
 const NEXT_PORT = Number(process.env.CI_E2E_PORT ?? 3135)
@@ -30,7 +31,7 @@ function findChromeBinary() {
 
   for (const cmd of ['google-chrome', 'chromium', 'chromium-browser']) {
     try {
-      const resolved = execSync(`which ${cmd}`, { stdio: ['ignore', 'pipe', 'ignore'] })
+      const resolved = execSync(`which ${cmd}`, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 })
         .toString()
         .trim()
       if (resolved) return resolved
@@ -44,30 +45,75 @@ function findChromeBinary() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const CHROME = findChromeBinary()
 
-const nextProc = spawn('npx', ['next', 'start', '-p', String(NEXT_PORT), '-H', '127.0.0.1'], {
-  cwd: ROOT,
-  env: { ...process.env, NODE_ENV: 'production' },
-  stdio: ['ignore', 'pipe', 'pipe'],
-})
+// Own process groups on macOS/Linux so Next and Chrome descendants cannot keep CI alive.
+const useProcessGroups = process.platform !== 'win32'
+let nextProc = null
+let chrome = null
 
-const chrome = spawn(
-  CHROME,
-  [
-    '--headless=new',
-    '--disable-gpu',
-    '--no-sandbox',
-    '--disable-dev-shm-usage',
-    `--remote-debugging-port=${CDP_PORT}`,
-    `--user-data-dir=/tmp/debt-slayer-ci-chrome-${process.pid}`,
-    'about:blank',
-  ],
-  { stdio: ['ignore', 'pipe', 'pipe'] },
-)
+function signalProcessTree(child, signal) {
+  if (!child?.pid) return
+  try {
+    if (useProcessGroups) process.kill(-child.pid, signal)
+    else child.kill(signal)
+  } catch (err) {
+    if (err.code !== 'ESRCH') console.error('Cleanup:', err.message)
+  }
+}
+
+function stopProcessTrees(signal) {
+  signalProcessTree(chrome, signal)
+  signalProcessTree(nextProc, signal)
+}
+
+const watchdog = setTimeout(() => {
+  console.error('CI_BROWSER_E2E_TIMEOUT: global deadline (180 seconds)')
+  stopProcessTrees('SIGKILL')
+  process.exit(1)
+}, 180_000)
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    stopProcessTrees('SIGKILL')
+    process.exit(1)
+  })
+}
+
+function launchChildren() {
+  nextProc = spawn(
+    process.execPath,
+    [path.join(ROOT, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-p', String(NEXT_PORT), '-H', '127.0.0.1'],
+    {
+      cwd: ROOT,
+      env: { ...process.env, NODE_ENV: 'production' },
+      detached: useProcessGroups,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    },
+  )
+  chrome = spawn(
+    CHROME,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      '--no-first-run',
+      '--no-default-browser-check',
+      `--remote-debugging-port=${CDP_PORT}`,
+      `--user-data-dir=/tmp/debt-slayer-ci-chrome-${process.pid}`,
+      'about:blank',
+    ],
+    { detached: useProcessGroups, stdio: ['ignore', 'inherit', 'inherit'] },
+  )
+  for (const [name, child] of [['Next', nextProc], ['Chrome', chrome]]) {
+    child.on('error', (err) => console.error(name, 'spawn error:', err.message))
+    child.on('exit', (code, signal) => console.log(name, 'exit:', code, signal))
+  }
+}
 
 async function waitForUrl(url) {
   for (let i = 0; i < 60; i++) {
     try {
-      const r = await fetch(url)
+      const r = await fetch(url, { signal: AbortSignal.timeout(2500) })
       if (r.status === 200) return
     } catch {}
     await sleep(250)
@@ -78,7 +124,7 @@ async function waitForUrl(url) {
 async function waitForChrome() {
   for (let i = 0; i < 40; i++) {
     try {
-      const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)
+      const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(2500) })
       if (res.ok) {
         const list = await res.json()
         const page = list.find((t) => t.type === 'page')
@@ -96,14 +142,40 @@ function createCdpClient(wsUrl) {
     let idCounter = 1
     const pending = new Map()
     const listeners = new Map()
+    const failPending = (err) => {
+      for (const { rej, timer } of pending.values()) {
+        clearTimeout(timer)
+        rej(err)
+      }
+      pending.clear()
+    }
+    const connectTimer = setTimeout(() => {
+      reject(new Error('Timeout connecting to Chrome CDP'))
+      ws.close()
+    }, 10_000)
 
     ws.addEventListener('open', () => {
+      clearTimeout(connectTimer)
       resolve({
         send(method, params = {}) {
           const id = idCounter++
           return new Promise((res, rej) => {
-            pending.set(id, { res, rej })
-            ws.send(JSON.stringify({ id, method, params }))
+            if (ws.readyState !== WebSocket.OPEN) {
+              rej(new Error(`CDP closed before ${method}`))
+              return
+            }
+            const timer = setTimeout(() => {
+              pending.delete(id)
+              rej(new Error(`CDP timeout: ${method}`))
+            }, 10_000)
+            pending.set(id, { res, rej, timer })
+            try {
+              ws.send(JSON.stringify({ id, method, params }))
+            } catch (err) {
+              clearTimeout(timer)
+              pending.delete(id)
+              rej(err)
+            }
           })
         },
         on(method, cb) {
@@ -111,15 +183,28 @@ function createCdpClient(wsUrl) {
           listeners.get(method).push(cb)
         },
         close() {
+          failPending(new Error('CDP client closed'))
           ws.close()
         },
       })
     })
-    ws.addEventListener('error', reject)
+    ws.addEventListener('error', () => {
+      clearTimeout(connectTimer)
+      const err = new Error('Chrome CDP WebSocket error')
+      failPending(err)
+      reject(err)
+    })
+    ws.addEventListener('close', () => {
+      clearTimeout(connectTimer)
+      const err = new Error('Chrome CDP WebSocket closed')
+      failPending(err)
+      reject(err)
+    })
     ws.addEventListener('message', (event) => {
       const msg = JSON.parse(event.data)
       if (msg.id && pending.has(msg.id)) {
-        const { res, rej } = pending.get(msg.id)
+        const { res, rej, timer } = pending.get(msg.id)
+        clearTimeout(timer)
         pending.delete(msg.id)
         if (msg.error) rej(new Error(msg.error.message))
         else res(msg.result)
@@ -200,7 +285,10 @@ async function submitOpenModal(cdp) {
 }
 
 let cdp = null
+let exitCode = 1
 try {
+  console.log('CI_BROWSER_E2E_START: launching isolated Next and Chrome')
+  launchChildren()
   await waitForUrl(BASE_URL)
   const wsUrl = await waitForChrome()
   cdp = await createCdpClient(wsUrl)
@@ -219,6 +307,7 @@ try {
     }
   })
 
+  console.log('CI_BROWSER_E2E: verifying empty state')
   // 1. Estado vacío inicial en 1440x900
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 1440,
@@ -244,6 +333,7 @@ try {
   assert.equal(emptyCheck.usd, 'Sin registrar')
   assert.equal(emptyCheck.nw, 'Sin registrar')
 
+  console.log('CI_BROWSER_E2E: verifying transactions and debt operations')
   // 2. Registrar saldos iniciales + ingreso + gasto + 2 deudas + pago deuda #2 desde Registrar (+) + compra activo
   await clickTestId(cdp, 'desktop-register-btn')
   await clickTestId(cdp, 'register-action-balances')
@@ -316,6 +406,7 @@ try {
   await fillQuickModal(cdp, 300, 'Equipo CI')
   await submitOpenModal(cdp)
 
+  console.log('CI_BROWSER_E2E: verifying balances and net worth')
   // Navegar Inicio -> Finanzas -> Mi mundo y comprobar saldos esperados:
   // ARS: 600.000 (USD eq: 500)
   // USD: 1000 + 200 + 500 - 100 - 50 - 300 = 1250
@@ -363,6 +454,7 @@ try {
   await sleep(400)
   assert.equal(await evalJs(cdp, 'return window.location.pathname'), '/mi-mundo')
 
+  console.log('CI_BROWSER_E2E: verifying responsive navigation')
   // Responsive 320, 390 y 1440 sin desborde horizontal + barra móvil oculta en Registrar
   for (const vp of [
     { w: 320, h: 740, mobile: true },
@@ -398,8 +490,24 @@ try {
   assert.equal(supabaseRequests.length, 0, 'Cero requests a supabase.co en CI')
   assert.equal(consoleErrors.length, 0, `Errores JS en CI: ${consoleErrors.join('; ')}`)
   console.log('CI_BROWSER_E2E_PASSED', JSON.stringify({ finKpis, macroKpis, supabaseRequests: 0, consoleErrors: 0 }))
+  exitCode = 0
+} catch (err) {
+  console.error('CI_BROWSER_E2E_FAILED', err)
 } finally {
-  if (cdp) cdp.close()
-  chrome.kill('SIGTERM')
-  nextProc.kill('SIGTERM')
+  try {
+    if (cdp) cdp.close()
+  } catch (err) {
+    console.error('CDP cleanup failed:', err)
+    exitCode = 1
+  }
+  stopProcessTrees('SIGTERM')
+  await sleep(750)
+  stopProcessTrees('SIGKILL')
+  console.log('CI_BROWSER_E2E_CLEANUP_COMPLETE')
+  await Promise.all([
+    new Promise((resolve) => process.stdout.write('', resolve)),
+    new Promise((resolve) => process.stderr.write('', resolve)),
+  ])
+  clearTimeout(watchdog)
+  process.exit(exitCode)
 }
