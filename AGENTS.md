@@ -70,10 +70,14 @@ Stack: **Next.js 15 (App Router)**, **React 18**, **TypeScript**, **Tailwind CSS
 │   ├── schema.sql                     # Referencia SQL del esquema
 │   └── proposals/                     # Propuestas SQL (`002a`, `003`, `004`, `005` y `001` aplicadas en producción V1.2; V1.3 sin cambios de esquema)
 ├── tests/                             # Pruebas automatizadas (Node test runner, tests/*.test.ts + fixtures aislados en tests/fixtures.ts)
+├── scripts/
+│   └── ci-browser-e2e.mjs             # Prueba E2E automatizada en Chrome/Chromium headless (aislada ?sandbox=1, cero secretos)
 ├── eslint.config.mjs                  # Configuración ESLint flat config (next/core-web-vitals + next/typescript)
 └── docs/
     ├── ESTADO_ACTUAL.md               # Estado vivo del proyecto, auditoría y decisiones técnicas
     ├── ROADMAP_MICRO_MACRO.md         # Roadmap oficial V1.3 → V2.1, dependencias y reglas contables invariantes
+    ├── QA_Y_PRUEBAS_AUTOMATICAS.md    # Estrategia QA, auditoría 4 agentes, escenario 14 pasos y guía de CI permanente
+    ├── ci.github-workflow.yml         # Plantilla GitHub Actions CI lista para activar en `.github/workflows/ci.yml` (requiere scope `workflow` en PAT)
     ├── SEGURIDAD_SUPABASE_AUTH_RLS.md # Auditoría de seguridad RLS y configuración privada de la terminal V1.2
     ├── AUDITORIA_MOTOR_FINANCIERO.md  # Auditoría contable de fórmulas y diferenciación Patrimonio/Disponible/Flujo
     ├── PREPARACION_PRODUCCION_Y_DATOS_INICIALES.md # Guía coordinada de publicación segura y carga de datos reales
@@ -122,8 +126,11 @@ npm run lint
 # Verificación de tipos TypeScript
 npx tsc --noEmit
 
-# Pruebas unitarias focalizadas (avatar, seguridad, sandbox, motor financiero)
+# Pruebas unitarias focalizadas (avatar, seguridad, sandbox, motor financiero, QA V1.3)
 npm test
+
+# Prueba E2E automatizada en navegador headless aislado (requiere build previo)
+npm run test:e2e
 
 # Build de producción Next.js
 npm run build

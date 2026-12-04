@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   APP_ROUTES,
   buildAppRouteHref,
+  computeNextOccurrenceOfDayOfMonth,
   computeUpcomingExpenseCommitments,
   filterTransactionsForDisplay,
   resolveAppSection,
@@ -15,11 +16,12 @@ import {
   applyDebtPaymentAccounting,
   applyExpenseAccounting,
   applyLiquidityDelta,
+  computeJobsSummary,
   computeLifeMetrics,
   createEmptyDashboardSnapshot,
   reorderActiveDebts,
 } from '../lib/rpgLogic.ts'
-import type { DebtRow, ExpenseTemplateRow, TransactionRow } from '../types/database.ts'
+import type { DebtRow, ExpenseTemplateRow, TransactionRow, UserJobRow } from '../types/database.ts'
 
 test('V1.3 Navegación: resolución de rutas y preservación de ?sandbox=1 sin perder estado', () => {
   assert.equal(APP_ROUTES.inicio, '/')
@@ -261,4 +263,330 @@ test('V1.3 Arquitectura de rutas, protección de vistas y cero duplicación de C
     shellCode.indexOf('<SecretAccessTerminal') < shellCode.indexOf('<InicioView'),
     'Ninguna vista financiera debe renderizarse antes de la terminal privada',
   )
+})
+
+test('V1.3 QA Fix 1: filtros Ingresos y Gastos excluyen altas/bajas/revaluaciones de activos y ajustes de deuda', () => {
+  const refDate = new Date('2026-12-10T12:00:00-03:00')
+  const entries: TransactionRow[] = [
+    {
+      id: 'inc-real',
+      user_id: DEMO_USER_ID,
+      type: 'income_variable',
+      amount: 500,
+      currency: 'USD',
+      description: 'Ingreso real',
+      created_at: '2026-12-09T10:00:00-03:00',
+    },
+    {
+      id: 'exp-real',
+      user_id: DEMO_USER_ID,
+      type: 'ant_expense',
+      amount: 40,
+      currency: 'USD',
+      description: 'Gasto real',
+      created_at: '2026-12-09T11:00:00-03:00',
+    },
+    {
+      id: 'act-add',
+      user_id: DEMO_USER_ID,
+      type: 'asset_added',
+      amount: 2000,
+      currency: 'USD',
+      description: 'Alta de activo',
+      created_at: '2026-12-09T12:00:00-03:00',
+    },
+    {
+      id: 'act-upd',
+      user_id: DEMO_USER_ID,
+      type: 'asset_updated',
+      amount: 2200,
+      currency: 'USD',
+      description: 'Revaluación de activo',
+      created_at: '2026-12-09T13:00:00-03:00',
+    },
+    {
+      id: 'act-rem',
+      user_id: DEMO_USER_ID,
+      type: 'asset_removed',
+      amount: 2200,
+      currency: 'USD',
+      description: 'Baja de activo',
+      created_at: '2026-12-09T14:00:00-03:00',
+    },
+    {
+      id: 'debt-inc',
+      user_id: DEMO_USER_ID,
+      type: 'debt_increase',
+      amount: 100,
+      currency: 'USD',
+      description: 'Aumento de deuda',
+      created_at: '2026-12-09T15:00:00-03:00',
+    },
+  ]
+
+  const onlyIncome = filterTransactionsForDisplay(
+    entries,
+    { type: 'income', currency: 'all', period: 'all' },
+    refDate,
+  )
+  assert.deepEqual(
+    onlyIncome.map((e) => e.id),
+    ['inc-real'],
+    'Filtro Ingresos no debe incluir asset_added ni asset_updated',
+  )
+
+  const onlyExpense = filterTransactionsForDisplay(
+    entries,
+    { type: 'expense', currency: 'all', period: 'all' },
+    refDate,
+  )
+  assert.deepEqual(
+    onlyExpense.map((e) => e.id),
+    ['exp-real'],
+    'Filtro Gastos no debe incluir asset_removed ni debt_increase',
+  )
+
+  const onlyAssets = filterTransactionsForDisplay(
+    entries,
+    { type: 'assets', currency: 'all', period: 'all' },
+    refDate,
+  )
+  assert.deepEqual(
+    onlyAssets.map((e) => e.id),
+    ['act-add', 'act-upd', 'act-rem', 'debt-inc'],
+  )
+})
+
+test('V1.3 QA Fix 2 y 3: vencimientos exactos en febrero, bisiestos, meses de 30 días, cambio de año y distinción Previsto', () => {
+  // Año bisiesto 2024: 1 feb con vencimiento día 31 -> 29 feb (28 días)
+  const leapFeb = computeNextOccurrenceOfDayOfMonth(31, new Date(2024, 1, 1))
+  assert.equal(leapFeb.nextDateIso, '2024-02-29')
+  assert.equal(leapFeb.effectiveDay, 29)
+  assert.equal(leapFeb.daysUntil, 28)
+
+  // Año NO bisiesto 2025: 1 feb con vencimiento día 31 -> 28 feb (27 días)
+  const nonLeapFeb = computeNextOccurrenceOfDayOfMonth(31, new Date(2025, 1, 1))
+  assert.equal(nonLeapFeb.nextDateIso, '2025-02-28')
+  assert.equal(nonLeapFeb.effectiveDay, 28)
+  assert.equal(nonLeapFeb.daysUntil, 27)
+
+  // Salto de enero a febrero en año bisiesto vs no bisiesto (30 ene, día 29)
+  const janToLeapFeb = computeNextOccurrenceOfDayOfMonth(29, new Date(2024, 0, 30))
+  assert.equal(janToLeapFeb.nextDateIso, '2024-02-29')
+  assert.equal(janToLeapFeb.daysUntil, 30)
+
+  const janToNonLeapFeb = computeNextOccurrenceOfDayOfMonth(29, new Date(2025, 0, 30))
+  assert.equal(janToNonLeapFeb.nextDateIso, '2025-02-28')
+  assert.equal(janToNonLeapFeb.daysUntil, 29)
+
+  // Mes de 30 días (abril) con día 31 -> 30 abr
+  const april30 = computeNextOccurrenceOfDayOfMonth(31, new Date(2026, 3, 1))
+  assert.equal(april30.nextDateIso, '2026-04-30')
+  assert.equal(april30.daysUntil, 29)
+
+  // Cambio de año: 20 dic 2026 con día 5 -> 5 ene 2027 (16 días)
+  const yearRollover = computeNextOccurrenceOfDayOfMonth(5, new Date(2026, 11, 20))
+  assert.equal(yearRollover.nextDateIso, '2027-01-05')
+  assert.equal(yearRollover.daysUntil, 16)
+
+  // Verificar que compromisos y cobros se identifican como 'previsto' y coinciden con la lógica calendario
+  const fixedTemplates: ExpenseTemplateRow[] = [
+    {
+      id: 'exp-31',
+      user_id: DEMO_USER_ID,
+      kind: 'fixed',
+      name: 'Servicio fin de mes',
+      amount: 50000,
+      currency: 'ARS',
+      due_day: 31,
+    },
+  ]
+  const commitments = computeUpcomingExpenseCommitments(fixedTemplates, new Date(2025, 0, 31))
+  assert.equal(commitments[0].daysUntil, 0)
+  assert.equal(commitments[0].status, 'previsto')
+
+  const nextMonthCommitments = computeUpcomingExpenseCommitments(fixedTemplates, new Date(2025, 1, 1))
+  assert.equal(nextMonthCommitments[0].nextDateIso, '2025-02-28')
+  assert.equal(nextMonthCommitments[0].daysUntil, 27)
+  assert.equal(nextMonthCommitments[0].status, 'previsto')
+
+  const jobs: UserJobRow[] = [
+    {
+      id: 'job-31',
+      user_id: DEMO_USER_ID,
+      employer: 'Empresa Calendario',
+      role_title: 'Dev',
+      job_type: 'dependencia',
+      expected_salary: 1000000,
+      currency: 'ARS',
+      frequency: 'mensual',
+      pay_day: 31,
+      status: 'active',
+    },
+  ]
+  const jobSummaryLeap = computeJobsSummary(jobs, new Date(2024, 1, 1))
+  assert.equal(jobSummaryLeap.upcomingPayDates[0].nextDateIso, '2024-02-29')
+  assert.equal(jobSummaryLeap.upcomingPayDates[0].daysUntil, 28)
+  assert.equal(jobSummaryLeap.upcomingPayDates[0].status, 'previsto')
+
+  // Verificar etiquetas UI en InicioView y selector de deudas en QuickRegisterSheet
+  const inicioCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/views/InicioView.tsx'),
+    'utf8',
+  )
+  assert.ok(inicioCode.includes('Cobros y compromisos previstos'))
+  assert.ok(inicioCode.includes('Pendiente real'))
+
+  const registerCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/QuickRegisterSheet.tsx'),
+    'utf8',
+  )
+  assert.ok(registerCode.includes('data-testid="register-debt-select"'))
+  assert.ok(registerCode.includes('(Sugerida)'))
+})
+
+test('V1.3 QA Agente A: preservación de saldos negativos/decimales, ingresos ARS sin TC y filtro de moneda excluye hábitos', () => {
+  // A-1: verificar que InitialSetupModal preserva signo negativo y decimales al editar saldos/TC
+  const setupModalCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/InitialSetupModal.tsx'),
+    'utf8',
+  )
+  assert.ok(setupModalCode.includes('sanitizeSignedDecimalInput'))
+  assert.ok(setupModalCode.includes('parseNullableSignedNumber'))
+  assert.ok(setupModalCode.includes('role="dialog"'))
+  assert.ok(setupModalCode.includes('aria-modal="true"'))
+
+  // A-2: ingreso y gasto en ARS registrados sin cotización (amount = 0, original_amount > 0)
+  const refDate = new Date('2026-12-10T12:00:00-03:00')
+  const arsTxs: TransactionRow[] = [
+    {
+      id: 'ars-inc-notc',
+      user_id: DEMO_USER_ID,
+      type: 'income_fixed',
+      amount: 0,
+      currency: 'ARS',
+      original_amount: 500000,
+      payment_source: 'bank',
+      description: 'Sueldo ARS sin TC',
+      created_at: '2026-12-09T10:00:00-03:00',
+    },
+    {
+      id: 'ars-exp-notc',
+      user_id: DEMO_USER_ID,
+      type: 'ant_expense',
+      amount: 0,
+      currency: 'ARS',
+      original_amount: 125000,
+      payment_source: 'cash',
+      description: 'Supermercado ARS sin TC',
+      created_at: '2026-12-09T11:00:00-03:00',
+    },
+  ]
+
+  const metricsWithoutRate = computeLifeMetrics(
+    [],
+    [],
+    arsTxs,
+    { bankBalanceArs: 500000, cashBalanceArs: -125000, usdArsRate: null },
+    refDate,
+  )
+  assert.equal(metricsWithoutRate.monthlyIncome, 0)
+  assert.equal(metricsWithoutRate.monthlyIncomePendingRate, true)
+  assert.equal(metricsWithoutRate.monthlyIncomeArsUnconverted, 500000)
+  assert.equal(metricsWithoutRate.monthlyExpensesPendingRate, true)
+  assert.equal(metricsWithoutRate.monthlyExpensesArsUnconverted, 125000)
+
+  // Al cargar cotización manual luego (1250 ARS/USD), los movimientos ARS del mes se revalúan en el KPI
+  const metricsWithRateLater = computeLifeMetrics(
+    [],
+    [],
+    arsTxs,
+    { bankBalanceArs: 500000, cashBalanceArs: -125000, usdArsRate: 1250 },
+    refDate,
+  )
+  assert.equal(metricsWithRateLater.monthlyIncome, 400)
+  assert.equal(metricsWithRateLater.monthlyIncomePendingRate, false)
+  assert.equal(metricsWithRateLater.monthlyExpenses, 100)
+  assert.equal(metricsWithRateLater.monthlyExpensesPendingRate, false)
+  assert.equal(metricsWithRateLater.monthlyNetFlow, 300)
+
+  // A-M2: filtro por moneda USD o ARS nunca incluye registros no monetarios (hábitos / peso)
+  const mixedWithHabits: TransactionRow[] = [
+    ...arsTxs,
+    {
+      id: 'usd-real',
+      user_id: DEMO_USER_ID,
+      type: 'extra_income',
+      amount: 100,
+      currency: 'USD',
+      description: 'Cobro USD',
+      created_at: '2026-12-09T12:00:00-03:00',
+    },
+    {
+      id: 'hab-1',
+      user_id: DEMO_USER_ID,
+      type: 'workout_checkin',
+      amount: 60,
+      description: 'Entrenamiento (+60 XP)',
+      created_at: '2026-12-09T13:00:00-03:00',
+    },
+    {
+      id: 'weight-1',
+      user_id: DEMO_USER_ID,
+      type: 'weight_update',
+      amount: 78.5,
+      description: 'Peso actualizado',
+      created_at: '2026-12-09T14:00:00-03:00',
+    },
+  ]
+
+  const onlyUsd = filterTransactionsForDisplay(
+    mixedWithHabits,
+    { type: 'all', currency: 'USD', period: 'all' },
+    refDate,
+  )
+  assert.deepEqual(
+    onlyUsd.map((e) => e.id),
+    ['usd-real'],
+    'Filtro moneda USD debe excluir workout_checkin y weight_update',
+  )
+})
+
+test('V1.3 QA Agentes B, C y D: viewportFit cover, accesibilidad de modales, nonces consumidos y limpieza integral de sesión', () => {
+  const layoutCode = fs.readFileSync(path.resolve(process.cwd(), 'app/layout.tsx'), 'utf8')
+  assert.ok(layoutCode.includes("viewportFit: 'cover'"), 'layout.tsx debe exportar viewportFit: cover')
+
+  for (const modalFile of [
+    'components/InitialSetupModal.tsx',
+    'components/PayDebtModal.tsx',
+    'components/QuickEventModal.tsx',
+    'components/QuickRegisterSheet.tsx',
+  ]) {
+    const code = fs.readFileSync(path.resolve(process.cwd(), modalFile), 'utf8')
+    assert.ok(code.includes('role="dialog"'), `${modalFile} debe tener role="dialog"`)
+    assert.ok(code.includes('aria-modal="true"'), `${modalFile} debe tener aria-modal="true"`)
+    assert.ok(
+      code.includes("document.body.style.overflow = 'hidden'"),
+      `${modalFile} debe bloquear scroll de body mientras está abierto`,
+    )
+  }
+
+  const dashboardCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/LifeRpgDashboard.tsx'),
+    'utf8',
+  )
+  assert.ok(dashboardCode.includes('resetAuthenticatedSessionState'))
+  assert.ok(dashboardCode.includes('onConsumeJobFormNonce'))
+  assert.ok(dashboardCode.includes('onConsumeProjectFormNonce'))
+  assert.ok(dashboardCode.includes('const verifiedSession = await refreshAccessTokenFromServer()'))
+  assert.ok(dashboardCode.includes('role="alert"'))
+  assert.ok(dashboardCode.includes('aria-live="polite"'))
+
+  const jobsCode = fs.readFileSync(path.resolve(process.cwd(), 'components/JobsPanel.tsx'), 'utf8')
+  const projectsCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'components/ProjectsPanel.tsx'),
+    'utf8',
+  )
+  assert.ok(jobsCode.includes('onConsumeOpenFormNonce?.()'))
+  assert.ok(projectsCode.includes('onConsumeOpenFormNonce?.()'))
 })
